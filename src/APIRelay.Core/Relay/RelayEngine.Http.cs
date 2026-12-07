@@ -118,7 +118,7 @@ internal sealed partial class RelayEngine
             ClientResponseBody? convertedResponse = null;
             long firstResponseMs;
             var usage = UsageInfo.Empty;
-            if (ShouldConvertResponse(relayRoute) && IsEventStream(responseMediaType))
+            if (providerResponse.IsSuccessStatusCode && ShouldConvertResponse(relayRoute) && IsEventStream(responseMediaType))
             {
                 AppendInternalLog($"Request {requestId} streaming with protocol conversion started.");
                 ApplyProviderResponse(response, providerResponse, null, "text/event-stream; charset=utf-8");
@@ -127,7 +127,7 @@ internal sealed partial class RelayEngine
                 usage = streamingResult.Usage;
                 AppendInternalLog($"Request {requestId} streaming conversion completed. ProviderBytes={streamingResult.ProviderBytes}; ClientBytes={streamingResult.ClientBytes}; HeaderWaitMs={headerWaitMs}; FirstResponseMs={firstResponseMs}");
             }
-            else if (ShouldStreamProviderResponse(providerResponse, relayRoute))
+            else if (providerResponse.IsSuccessStatusCode && ShouldStreamProviderResponse(providerResponse, relayRoute))
             {
                 AppendInternalLog($"Request {requestId} passthrough streaming started.");
                 ApplyProviderResponse(response, providerResponse, null, responseMediaType);
@@ -146,7 +146,7 @@ internal sealed partial class RelayEngine
                     AppendProtocolLog(requestId, ProtocolTraceDirection.ServerToTool, relayRoute.ToProtocol, responseBytes);
                 }
 
-                var clientResponse = BuildClientResponse(responseBytes, responseMediaType, relayRoute, requestBody, IsModelListRequest(request));
+                var clientResponse = BuildClientResponse(responseBytes, responseMediaType, relayRoute, requestBody, IsModelListRequest(request), (int)providerResponse.StatusCode);
                 AppendInternalLog($"Request {requestId} client response built. ClientBytes={clientResponse.Body.Length}; ContentType={clientResponse.ContentType ?? string.Empty}");
                 convertedResponse = ShouldConvertResponse(relayRoute) ? clientResponse : null;
                 if (relayRoute.FromProtocol != relayRoute.ToProtocol && clientResponse.Body.Length > 0)
@@ -155,6 +155,8 @@ internal sealed partial class RelayEngine
                 }
 
                 ApplyProviderResponse(response, providerResponse, clientResponse.Body.Length, clientResponse.ContentType);
+                if (providerResponse.IsSuccessStatusCode && ShouldConvertResponse(relayRoute) && ContainsProtocolError(responseBytes))
+                    response.StatusCode = 502;
                 await WriteResponseBodyAsync(response, clientResponse.Body, cancellationToken);
                 AppendInternalLog($"Request {requestId} client response body written.");
                 usage = ExtractUsage(responseBytes, providerResponse.Content.Headers.ContentType?.MediaType);
@@ -162,16 +164,22 @@ internal sealed partial class RelayEngine
 
             var elapsedMs = stopwatch.ElapsedMilliseconds;
             AppendInternalLog($"Request {requestId} usage extracted. Prompt={usage.PromptTokens}; Completion={usage.CompletionTokens}; Total={usage.TotalTokens}; HeaderWaitMs={headerWaitMs}; FirstResponseMs={firstResponseMs}; ElapsedMs={elapsedMs}");
+            var clientStatusCode = response.StatusCode;
             response.Close();
-            AppendInternalLog($"Request {requestId} response closed. Status={(int)providerResponse.StatusCode}; ElapsedMs={elapsedMs}");
+            AppendInternalLog($"Request {requestId} response closed. Status={clientStatusCode}; ElapsedMs={elapsedMs}");
 
-            RecordRequest(request, providerUri.PathAndQuery, (int)providerResponse.StatusCode, usage, elapsedMs, firstResponseMs, requestBody, relayRoute.ManagedRoute?.ModelId);
-            TryBeginInvoke(() => AppendLog(GetText(TextId.Txt68, BuildResponseSummary((int)providerResponse.StatusCode, usage, elapsedMs)), true));
+            RecordRequest(request, providerUri.PathAndQuery, clientStatusCode, usage, elapsedMs, firstResponseMs, requestBody, relayRoute.ManagedRoute?.ModelId);
+            TryBeginInvoke(() => AppendLog(GetText(TextId.Txt68, BuildResponseSummary(clientStatusCode, usage, elapsedMs)), true));
         }
         catch (OperationCanceledException)
         {
             AppendInternalLog($"Request {requestId} canceled.");
             TryClose(response, 499, Encoding.UTF8.GetBytes(GetText(TextId.Txt69)));
+        }
+        catch (ProtocolCompatibilityException ex)
+        {
+            AppendInternalException($"Request {requestId} protocol compatibility validation failed.", ex);
+            TryClose(response, 400, BuildAuthErrorBody(ex.Message, "api_relay_protocol_unsupported"), "application/json; charset=utf-8");
         }
         catch (Exception ex)
         {
@@ -282,7 +290,8 @@ internal sealed partial class RelayEngine
             var responseEncoding = TryGetResponseEncoding(providerResponse);
             using var reader = new StreamReader(responseStream, responseEncoding);
             var eventData = new StringBuilder();
-            var state = new StreamingProtocolConversionState(ExtractRequestModel(requestBody));
+            var state = new StreamingProtocolConversionState(ExtractRequestModel(requestBody),
+                relayRoute.ToProtocol == ApiRouteKind.AnthropicMessages && relayRoute.FromProtocol == ApiRouteKind.Responses ? requestBody : null);
             var usageAccumulator = new StreamingUsageAccumulator(responseEncoding);
             long firstByteMs = 0;
             long providerBytes = 0;
@@ -334,6 +343,12 @@ internal sealed partial class RelayEngine
                 AppendProtocolLog(requestId, ProtocolTraceDirection.ToolToClient, relayRoute.FromProtocol, finalWriteResult.Payload);
             }
 
+            if (relayRoute.ToProtocol == ApiRouteKind.AnthropicMessages && relayRoute.FromProtocol == ApiRouteKind.Responses
+                && !state.ProviderCompleted && !state.TerminalSent)
+            {
+                state.ErrorMessage = "Claude 的流在 message_stop 之前结束。";
+                state.ErrorObject = new JsonObject { ["message"] = state.ErrorMessage, ["code"] = "upstream_stream_incomplete" };
+            }
             var completionWriteResult = await WriteConvertedSseCompletionAsync(relayRoute, state, localResponse, cancellationToken);
             clientBytes += completionWriteResult.BytesWritten;
             if (completionWriteResult.Payload.Length > 0)
@@ -358,6 +373,8 @@ internal sealed partial class RelayEngine
         try
         {
             payload = ConvertStreamingEvent(eventData, relayRoute, state);
+            if (relayRoute.FromProtocol == ApiRouteKind.Responses)
+                payload = AddResponsesSequenceNumbers(payload, state);
         }
         catch (Exception ex)
         {
@@ -387,6 +404,8 @@ internal sealed partial class RelayEngine
     private async Task<(long BytesWritten, string Payload)> WriteConvertedSseCompletionAsync(RelayRoute relayRoute, StreamingProtocolConversionState state, HttpListenerResponse localResponse, CancellationToken cancellationToken)
     {
         var payload = BuildStreamingCompletionEvent(relayRoute.FromProtocol, state);
+        if (relayRoute.FromProtocol == ApiRouteKind.Responses)
+            payload = AddResponsesSequenceNumbers(payload, state);
         if (payload.Length == 0)
         {
             return (0, string.Empty);

@@ -6,16 +6,16 @@ namespace APIRelay.Desktop.ViewModels;
 internal sealed partial class ShellViewModel
 {
     private string haiku = "", sonnet = "", opus = "", codexModel = "", reasoning = "", contextLimit = "", compactLimit = "";
-    private bool claudeEnabled, codexEnabled, toolSearch, maximumEffort, preserveLogin = true;
+    private bool claudeEnabled, codexEnabled, toolSearch, maximumEffort, useOriginalModelIds, preserveLogin = true;
     private ClientDraft? savedClientDraft;
     private bool loadingClients;
     private sealed record ClientDraft(
         string Haiku, string Sonnet, string Opus, string CodexModel, string Reasoning,
-        bool ClaudeEnabled, bool CodexEnabled, bool ToolSearch, bool MaximumEffort, bool PreserveLogin,
+        bool ClaudeEnabled, bool CodexEnabled, bool ToolSearch, bool MaximumEffort, bool PreserveLogin, bool UseOriginalModelIds,
         string ContextLimit, string CompactLimit);
     private ClientDraft CaptureClientDraft() => new(
         Haiku ?? "", Sonnet ?? "", Opus ?? "", CodexModel ?? "", Reasoning ?? "",
-        ClaudeEnabled, CodexEnabled, ToolSearch, MaximumEffort, PreserveLogin,
+        ClaudeEnabled, CodexEnabled, ToolSearch, MaximumEffort, PreserveLogin, UseOriginalModelIds,
         ContextLimit ?? "", CompactLimit ?? "");
     public bool HasClientChanges => savedClientDraft != null && CaptureClientDraft() != savedClientDraft;
     private bool SetClientValue<TValue>(ref TValue field, TValue value, [CallerMemberName] string? name = null)
@@ -56,6 +56,7 @@ internal sealed partial class ShellViewModel
     public bool ToolSearch { get => toolSearch; set => SetClientValue(ref toolSearch, value); }
     public bool MaximumEffort { get => maximumEffort; set => SetClientValue(ref maximumEffort, value); }
     public bool PreserveLogin { get => preserveLogin; set => SetClientValue(ref preserveLogin, value); }
+    public bool UseOriginalModelIds { get => useOriginalModelIds; set => SetClientValue(ref useOriginalModelIds, value); }
     public string ContextLimit { get => contextLimit; set => SetClientValue(ref contextLimit, value); }
     public string CompactLimit { get => compactLimit; set => SetClientValue(ref compactLimit, value); }
     public string ClientStatus
@@ -63,7 +64,8 @@ internal sealed partial class ShellViewModel
         get
         {
             var current = engine.ClientSettings;
-            return $"Claude · {T[current.Claude.Enabled ? "Managed" : "NotManaged"]}   /   Codex · {T[current.Codex.Enabled ? "Managed" : "NotManaged"]}";
+            var mode = T[current.ModelIdMode == ManagedModelIdMode.OriginalId ? "OriginalIdMode" : "ProtocolAliasMode"];
+            return $"Claude · {T[current.Claude.Enabled ? "Managed" : "NotManaged"]}   /   Codex · {T[current.Codex.Enabled ? "Managed" : "NotManaged"]}   /   {mode}";
         }
     }
     public ICommand ApplyClientsCommand { get; private set; } = null!;
@@ -74,6 +76,7 @@ internal sealed partial class ShellViewModel
         ApplyClientsCommand = Command(async () =>
         {
             var draft = engine.ClientSettings;
+            draft.ModelIdMode = UseOriginalModelIds ? ManagedModelIdMode.OriginalId : ManagedModelIdMode.ProtocolAlias;
             draft.Claude.HaikuModelAlias = Haiku ?? "";
             draft.Claude.SonnetModelAlias = Sonnet ?? "";
             draft.Claude.OpusModelAlias = Opus ?? "";
@@ -101,6 +104,7 @@ internal sealed partial class ShellViewModel
         loadingClients = true;
         try
         {
+            UseOriginalModelIds = settings.ModelIdMode == ManagedModelIdMode.OriginalId;
             Haiku = settings.Claude.HaikuModelAlias;
             Sonnet = settings.Claude.SonnetModelAlias;
             Opus = settings.Claude.OpusModelAlias;

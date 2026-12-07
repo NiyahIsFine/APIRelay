@@ -33,6 +33,9 @@ namespace APIRelay
 
         private static string ConvertStreamingEvent(JsonElement root, RelayRoute relayRoute, StreamingProtocolConversionState state)
         {
+            if (state.TerminalSent) return string.Empty;
+            if (ReadString(root, "type") == "error")
+                return BuildStreamingFailureEvent(relayRoute.FromProtocol, state, ReadUpstreamError(JsonSerializer.SerializeToUtf8Bytes(root)));
             return relayRoute.ToProtocol switch
             {
                 ApiRouteKind.AnthropicMessages => ConvertAnthropicStreamingEvent(root, relayRoute.FromProtocol, state),
@@ -43,6 +46,8 @@ namespace APIRelay
 
         private static string ConvertAnthropicStreamingEvent(JsonElement root, ApiRouteKind targetProtocol, StreamingProtocolConversionState state)
         {
+            if (targetProtocol == ApiRouteKind.Responses)
+                return ConvertAnthropicResponsesStreamingEvent(root, state);
             var eventType = ReadString(root, "type");
             if (eventType == "message_start" && root.TryGetProperty("message", out var messageElement))
             {
@@ -371,12 +376,20 @@ namespace APIRelay
 
         private static string BuildStreamingCompletionEvent(ApiRouteKind protocol, StreamingProtocolConversionState state)
         {
-            return protocol switch
+            if (state.TerminalSent) return string.Empty;
+            if (!string.IsNullOrEmpty(state.ErrorMessage))
+                return BuildStreamingFailureEvent(protocol, state, state.ErrorObject ?? new System.Text.Json.Nodes.JsonObject
+                {
+                    ["message"] = state.ErrorMessage, ["code"] = "upstream_error"
+                });
+            var payload = protocol switch
             {
                 ApiRouteKind.Responses => BuildResponsesCompletionEvents(state),
                 ApiRouteKind.AnthropicMessages => BuildAnthropicSseEndEvents(state),
                 _ => "data: " + BuildOpenAiStreamChunk(state.Id, state.Model, string.Empty, state.FinishReason, includeRole: false) + "\n\ndata: [DONE]\n\n"
             };
+            state.TerminalSent = true;
+            return payload;
         }
 
         private static string BuildResponsesSseCreatedEvent(StreamingProtocolConversionState state)
@@ -402,17 +415,18 @@ namespace APIRelay
             if (!state.ResponsesTextStarted)
             {
                 state.ResponsesTextStarted = true;
+                state.ResponsesTextOutputIndex = state.NextResponsesOutputIndex++;
                 AppendResponsesSseEvent(builder, "response.output_item.added", new
                 {
                     type = "response.output_item.added",
-                    output_index = 0,
+                    output_index = state.ResponsesTextOutputIndex,
                     item = new { id = state.ResponsesTextItemId, type = "message", status = "in_progress", role = "assistant", content = Array.Empty<object>() }
                 });
                 AppendResponsesSseEvent(builder, "response.content_part.added", new
                 {
                     type = "response.content_part.added",
                     item_id = state.ResponsesTextItemId,
-                    output_index = 0,
+                    output_index = state.ResponsesTextOutputIndex,
                     content_index = 0,
                     part = new { type = "output_text", text = string.Empty }
                 });
@@ -422,7 +436,7 @@ namespace APIRelay
             {
                 type = "response.output_text.delta",
                 item_id = state.ResponsesTextItemId,
-                output_index = 0,
+                output_index = state.ResponsesTextOutputIndex,
                 content_index = 0,
                 delta = text
             });
@@ -431,31 +445,26 @@ namespace APIRelay
 
         private static string BuildResponsesToolCallStartEvent(StreamingProtocolConversionState state, ToolCallStreamState toolCall)
         {
+            toolCall.ResponsesOutputIndex = state.NextResponsesOutputIndex++;
             var builder = new StringBuilder();
             AppendResponsesSseEvent(builder, "response.output_item.added", new
             {
                 type = "response.output_item.added",
-                output_index = toolCall.OpenAiIndex,
-                item = new
-                {
-                    id = toolCall.ResponsesItemId,
-                    type = "function_call",
-                    status = "in_progress",
-                    call_id = toolCall.Id,
-                    name = toolCall.Name,
-                    arguments = string.Empty
-                }
+                output_index = toolCall.ResponsesOutputIndex,
+                item = BuildResponsesStreamToolItem(toolCall, "in_progress")
             });
             return builder.ToString();
         }
 
         private static string BuildResponsesToolCallArgumentsDeltaEvent(ToolCallStreamState toolCall, string argumentsDelta)
         {
+            if (toolCall.Binding is { IsCustom: true } or { WrapArguments: true })
+                return string.Empty; // JSON wrapper must be decoded as a whole.
             return BuildResponsesSseEvent("response.function_call_arguments.delta", new
             {
                 type = "response.function_call_arguments.delta",
                 item_id = toolCall.ResponsesItemId,
-                output_index = toolCall.OpenAiIndex,
+                output_index = toolCall.ResponsesOutputIndex,
                 delta = argumentsDelta
             });
         }
@@ -463,7 +472,7 @@ namespace APIRelay
         private static string BuildResponsesCompletionEvents(StreamingProtocolConversionState state)
         {
             var builder = new StringBuilder();
-            var outputIndex = 0;
+            var outputIndex = state.ResponsesTextOutputIndex;
             if (state.ResponsesTextStarted)
             {
                 var text = state.ResponsesText.ToString();
@@ -489,45 +498,78 @@ namespace APIRelay
                     output_index = outputIndex,
                     item = BuildResponsesTextOutputItem(state)
                 });
-                outputIndex++;
             }
 
             foreach (var toolCall in state.ToolCalls)
             {
-                var arguments = toolCall.Arguments.ToString();
-                AppendResponsesSseEvent(builder, "response.function_call_arguments.done", new
+                outputIndex = toolCall.ResponsesOutputIndex;
+                var arguments = toolCall.Binding?.IsCustom == true ? toolCall.Arguments.ToString() : ReadFunctionToolArguments(toolCall);
+                if (toolCall.Binding?.IsCustom == true)
                 {
-                    type = "response.function_call_arguments.done",
-                    item_id = toolCall.ResponsesItemId,
-                    output_index = outputIndex,
-                    arguments
-                });
+                    var input = ReadCustomToolInput(toolCall);
+                    if (!toolCall.CustomInputSent)
+                    {
+                        AppendResponsesSseEvent(builder, "response.custom_tool_call_input.delta", new
+                        {
+                            type = "response.custom_tool_call_input.delta", item_id = toolCall.ResponsesItemId,
+                            output_index = outputIndex, delta = input
+                        });
+                        toolCall.CustomInputSent = true;
+                    }
+                    AppendResponsesSseEvent(builder, "response.custom_tool_call_input.done", new
+                    {
+                        type = "response.custom_tool_call_input.done", item_id = toolCall.ResponsesItemId,
+                        output_index = outputIndex, input
+                    });
+                }
+                else
+                {
+                    if (toolCall.Binding?.WrapArguments == true && !toolCall.WrappedArgumentsSent)
+                    {
+                        AppendResponsesSseEvent(builder, "response.function_call_arguments.delta", new
+                        {
+                            type = "response.function_call_arguments.delta", item_id = toolCall.ResponsesItemId,
+                            output_index = outputIndex, delta = arguments
+                        });
+                        toolCall.WrappedArgumentsSent = true;
+                    }
+                    AppendResponsesSseEvent(builder, "response.function_call_arguments.done", new
+                    {
+                        type = "response.function_call_arguments.done",
+                        item_id = toolCall.ResponsesItemId, output_index = outputIndex, arguments
+                    });
+                }
                 AppendResponsesSseEvent(builder, "response.output_item.done", new
                 {
                     type = "response.output_item.done",
                     output_index = outputIndex,
                     item = BuildResponsesToolCallOutputItem(toolCall)
                 });
-                outputIndex++;
             }
+            foreach (var (index, item) in state.ServerOutputs)
+                AppendResponsesSseEvent(builder, "response.output_item.done", new { type = "response.output_item.done", output_index = index, item });
 
-            AppendResponsesSseEvent(builder, "response.completed", new
+            var incomplete = state.FinishReason == "length";
+            AppendResponsesSseEvent(builder, incomplete ? "response.incomplete" : "response.completed", new
             {
-                type = "response.completed",
-                response = BuildResponsesStreamResponseObject(state, "completed")
+                type = incomplete ? "response.incomplete" : "response.completed",
+                response = BuildResponsesStreamResponseObject(state, incomplete ? "incomplete" : "completed")
             });
             return builder.ToString();
         }
 
         private static object BuildResponsesStreamResponseObject(StreamingProtocolConversionState state, string status)
         {
-            var output = new List<object>();
+            var output = new SortedDictionary<int, object>();
             if (state.ResponsesTextStarted)
             {
-                output.Add(BuildResponsesTextOutputItem(state));
+                output[state.ResponsesTextOutputIndex] = BuildResponsesTextOutputItem(state);
             }
 
-            output.AddRange(state.ToolCalls.Select(BuildResponsesToolCallOutputItem));
+            foreach (var toolCall in state.ToolCalls)
+                output[toolCall.ResponsesOutputIndex] = BuildResponsesToolCallOutputItem(toolCall);
+            foreach (var (index, item) in state.ServerOutputs) output[index] = item;
+            var inputTokens = state.Usage.PromptTokens + (state.Usage.CacheTokensSeparateFromInput ? state.Usage.CachedTokens + state.Usage.CacheCreationTokens : 0);
             return new
             {
                 id = string.IsNullOrWhiteSpace(state.Id) ? "resp_" + Guid.NewGuid().ToString("N") : state.Id,
@@ -535,12 +577,15 @@ namespace APIRelay
                 created_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 status,
                 model = state.Model,
-                output,
+                output = output.Values,
+                error = state.ErrorObject,
+                incomplete_details = status == "incomplete" ? new { reason = "max_output_tokens" } : null,
                 usage = new
                 {
-                    input_tokens = state.Usage.PromptTokens,
+                    input_tokens = inputTokens,
                     output_tokens = state.Usage.CompletionTokens,
-                    total_tokens = state.Usage.TotalTokens > 0 ? state.Usage.TotalTokens : state.Usage.PromptTokens + state.Usage.CompletionTokens + state.Usage.CacheCreationTokens
+                    total_tokens = Math.Max(state.Usage.TotalTokens, inputTokens + state.Usage.CompletionTokens),
+                    input_tokens_details = new { cached_tokens = state.Usage.CachedTokens }
                 }
             };
         }
@@ -553,12 +598,13 @@ namespace APIRelay
                 type = "message",
                 status = "completed",
                 role = "assistant",
-                content = new[] { new { type = "output_text", text = state.ResponsesText.ToString() } }
+                content = new[] { new { type = "output_text", text = state.ResponsesText.ToString(), annotations = state.ResponseAnnotations } }
             };
         }
 
         private static object BuildResponsesToolCallOutputItem(ToolCallStreamState toolCall)
         {
+            if (toolCall.Binding != null) return BuildResponsesStreamToolItem(toolCall, "completed");
             return new
             {
                 id = toolCall.ResponsesItemId,
@@ -678,6 +724,10 @@ namespace APIRelay
                 var routedRequestBody = relayRoute.ManagedRoute == null
                     ? requestBody
                     : RewriteRequestModel(requestBody, relayRoute.ManagedRoute.ModelId);
+                if (relayRoute.FromProtocol == ApiRouteKind.Responses)
+                {
+                    routedRequestBody = NormalizeCodexPageContext(routedRequestBody);
+                }
                 providerRequestBody = TransformRequestBody(routedRequestBody, relayRoute.FromProtocol, relayRoute.ToProtocol);
                 if (relayRoute.FromProtocol == ApiRouteKind.Responses && relayRoute.ManagedRoute?.CodexEfforts is { } efforts)
                     providerRequestBody = ApplyCodexReasoning(routedRequestBody, providerRequestBody, relayRoute.ToProtocol, efforts);
@@ -937,6 +987,8 @@ namespace APIRelay
             {
                 return requestBody;
             }
+            if (fromProtocol == ApiRouteKind.Responses && toProtocol == ApiRouteKind.AnthropicMessages)
+                return BuildAnthropicResponsesRequest(requestBody);
 
             var protocolRequest = ParseProtocolRequest(fromProtocol, requestBody);
             if (protocolRequest == null)
@@ -945,6 +997,128 @@ namespace APIRelay
             }
 
             return BuildProtocolRequest(toProtocol, protocolRequest);
+        }
+
+        internal static byte[] NormalizeCodexPageContext(byte[] requestBody)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(requestBody);
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("input", out var input)
+                    || input.ValueKind != JsonValueKind.Array
+                    || !input.EnumerateArray().Any(IsOrphanedCodexPageContext))
+                {
+                    return requestBody;
+                }
+
+                using var output = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(output))
+                {
+                    writer.WriteStartObject();
+                    foreach (var property in root.EnumerateObject())
+                    {
+                        if (!property.NameEquals("input"))
+                        {
+                            property.WriteTo(writer);
+                            continue;
+                        }
+
+                        writer.WritePropertyName("input");
+                        writer.WriteStartArray();
+                        foreach (var item in input.EnumerateArray())
+                        {
+                            if (!IsOrphanedCodexPageContext(item))
+                            {
+                                item.WriteTo(writer);
+                            }
+                            else if (!IsEmptyCodexPageContext(item))
+                            {
+                                WriteCodexPageContextMessage(writer, item);
+                            }
+                        }
+                        writer.WriteEndArray();
+                    }
+                    writer.WriteEndObject();
+                }
+
+                return output.ToArray();
+            }
+            catch (JsonException)
+            {
+                return requestBody;
+            }
+        }
+
+        private static bool IsOrphanedCodexPageContext(JsonElement item)
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !ReadString(item, "type").Equals("function_call_output", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (item.TryGetProperty("call_id", out var callId)
+                && callId.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+                && (callId.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(callId.GetString())))
+            {
+                return false;
+            }
+
+            var name = ReadString(item, "name");
+            return name.Equals("codex_apps_open_page", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("codex_apps_selected_page_part_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsEmptyCodexPageContext(JsonElement item)
+        {
+            var text = ReadString(item, "output");
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return true;
+            }
+
+            var jsonStart = text.IndexOf('{');
+            if (jsonStart < 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(text[jsonStart..]);
+                return document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.EnumerateObject().All(property => IsEmptyPageContextValue(property.Value));
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private static bool IsEmptyPageContextValue(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => true,
+            JsonValueKind.String => string.IsNullOrWhiteSpace(value.GetString()),
+            JsonValueKind.Array => !value.EnumerateArray().Any() || value.EnumerateArray().All(IsEmptyPageContextValue),
+            JsonValueKind.Object => !value.EnumerateObject().Any() || value.EnumerateObject().All(property => IsEmptyPageContextValue(property.Value)),
+            _ => false
+        };
+
+        private static void WriteCodexPageContextMessage(Utf8JsonWriter writer, JsonElement item)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "message");
+            writer.WriteString("role", "developer");
+            writer.WritePropertyName("content");
+            writer.WriteStartArray();
+            writer.WriteStartObject();
+            writer.WriteString("type", "input_text");
+            writer.WriteString("text", $"Codex page context ({ReadString(item, "name")}):\n{ReadString(item, "output")}");
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WriteEndObject();
         }
 
         private static ProtocolRequest? ParseProtocolRequest(ApiRouteKind protocol, byte[] requestBody)
@@ -1894,8 +2068,10 @@ namespace APIRelay
             });
         }
 
-        private static ClientResponseBody BuildClientResponse(byte[] responseBytes, string? mediaType, RelayRoute relayRoute, byte[] requestBody, bool isModelListRequest)
+        private static ClientResponseBody BuildClientResponse(byte[] responseBytes, string? mediaType, RelayRoute relayRoute, byte[] requestBody, bool isModelListRequest, int statusCode = 200)
         {
+            if (ShouldConvertResponse(relayRoute) && (statusCode >= 400 || ContainsProtocolError(responseBytes)))
+                return BuildProtocolErrorResponse(responseBytes, relayRoute.FromProtocol, statusCode);
             if (responseBytes.Length == 0)
             {
                 return new ClientResponseBody(responseBytes, mediaType);
@@ -1909,6 +2085,12 @@ namespace APIRelay
             if (!ShouldConvertResponse(relayRoute))
             {
                 return new ClientResponseBody(responseBytes, mediaType);
+            }
+            if (!isModelListRequest && relayRoute.ToProtocol == ApiRouteKind.AnthropicMessages
+                && relayRoute.FromProtocol == ApiRouteKind.Responses && !IsEventStream(mediaType))
+            {
+                try { return new ClientResponseBody(ConvertAnthropicResponsesJson(responseBytes, requestBody), "application/json; charset=utf-8"); }
+                catch (ProtocolCompatibilityException ex) { throw new InvalidDataException("Claude 响应无法转换：" + ex.Message, ex); }
             }
 
             var providerResponse = ParseProtocolResponse(relayRoute.ToProtocol, responseBytes, requestBody, IsEventStream(mediaType));

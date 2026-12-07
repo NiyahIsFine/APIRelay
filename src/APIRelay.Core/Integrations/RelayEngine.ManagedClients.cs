@@ -128,7 +128,7 @@ internal sealed partial class RelayEngine
             var base64 = parts[2].Replace('-', '+').Replace('_', '/');
             base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
             modelId = Encoding.UTF8.GetString(Convert.FromBase64String(base64));
-            return modelId.Length > 0 && CreateManagedModelAlias(protocol, modelId).Equals(alias, StringComparison.Ordinal);
+            return !string.IsNullOrWhiteSpace(modelId) && CreateManagedModelAlias(protocol, modelId).Equals(alias, StringComparison.Ordinal);
         }
         catch (FormatException)
         {
@@ -136,6 +136,11 @@ internal sealed partial class RelayEngine
             return false;
         }
     }
+
+    private static string GetManagedClientModelId(string alias, ManagedModelIdMode modelIdMode) =>
+        modelIdMode == ManagedModelIdMode.OriginalId && TryParseManagedModelAlias(alias, out _, out var modelId)
+            ? modelId
+            : alias;
 
     private async Task<ModelDiscoveryResult> DiscoverModelsAsync(ProviderEndpointConfig endpoint, string apiKey, CancellationToken cancellationToken)
     {
@@ -231,7 +236,8 @@ internal sealed partial class RelayEngine
             }
             if (toolConfiguration.Codex.Enabled)
             {
-                ApplyManagedConfiguration(ManagedToolKind.Codex, GetCodexSettingsPath(), BuildCodexSettings(localUri), BuildCodexCatalogContent(toolConfiguration.Codex));
+                ApplyManagedConfiguration(ManagedToolKind.Codex, GetCodexSettingsPath(), BuildCodexSettings(localUri),
+                    BuildCodexCatalogContent(toolConfiguration.Codex, modelIdMode: toolConfiguration.ModelIdMode));
             }
         }
         catch
@@ -244,53 +250,90 @@ internal sealed partial class RelayEngine
     private void BuildManagedRuntimeRouteSnapshot()
     {
         var routes = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
-        var aliases = new List<string>();
-        if (toolConfiguration.Claude.Enabled)
-        {
-            aliases.Add(toolConfiguration.Claude.HaikuModelAlias);
-            aliases.Add(toolConfiguration.Claude.SonnetModelAlias);
-            aliases.Add(toolConfiguration.Claude.OpusModelAlias);
-        }
-        if (toolConfiguration.Codex.Enabled)
-        {
-            aliases.AddRange(toolConfiguration.Codex.Candidates.Select(c => c.Alias));
-        }
+        var claudeAliases = toolConfiguration.Claude.Enabled
+            ? new[] { toolConfiguration.Claude.HaikuModelAlias, toolConfiguration.Claude.SonnetModelAlias, toolConfiguration.Claude.OpusModelAlias }
+            : Array.Empty<string>();
+        var codexCandidates = toolConfiguration.Codex.Enabled
+            ? toolConfiguration.Codex.Candidates.ToArray()
+            : Array.Empty<CodexCandidate>();
 
-        foreach (var alias in aliases.Distinct(StringComparer.Ordinal))
+        foreach (var alias in claudeAliases.Concat(codexCandidates.Select(c => c.Alias)).Distinct(StringComparer.Ordinal))
         {
             if (!TryParseManagedModelAlias(alias, out var protocol, out var modelId))
             {
                 throw new InvalidOperationException($"Managed model alias is invalid: {alias}");
             }
 
-            var inClaude = toolConfiguration.Claude.Enabled && registeredModels.Any(model => model.Protocol == protocol && StringComparer.Ordinal.Equals(model.ModelId, modelId));
-            var inCodex = toolConfiguration.Codex.Enabled && toolConfiguration.Codex.Candidates.Any(model => model.Protocol == protocol && StringComparer.Ordinal.Equals(model.ModelId, modelId));
+            var inClaude = claudeAliases.Contains(alias, StringComparer.Ordinal);
+            var inCodex = codexCandidates.Any(c => c.Alias == alias);
+            if (inClaude && !registeredModels.Any(model => model.Protocol == protocol && StringComparer.Ordinal.Equals(model.ModelId, modelId)))
+                throw new InvalidOperationException($"Managed model is not registered for Claude Code: {GetRouteKindDisplayName(protocol)} / {modelId}");
             if (!inClaude && !inCodex)
                 throw new InvalidOperationException($"Managed model is not configured: {GetRouteKindDisplayName(protocol)} / {modelId}");
-            if (!providerConfigs.TryGetValue(protocol, out var endpoint) || string.IsNullOrWhiteSpace(endpoint.ProviderUrl))
-            {
-                throw new InvalidOperationException($"Provider URL is not configured for {GetRouteKindDisplayName(protocol)}.");
-            }
-            if (!providerApiKeys.TryGetValue(protocol, out var apiKey) || string.IsNullOrWhiteSpace(apiKey))
-            {
-                throw new InvalidOperationException($"Provider API key is not stored for {GetRouteKindDisplayName(protocol)}.");
-            }
+            var binding = BuildManagedProviderBinding(protocol);
+            var endpoint = binding.Endpoint ?? throw new InvalidOperationException(binding.Error);
 
-            var providerUrl = ValidateProviderUrl(protocol, endpoint.ProviderUrl);
             routes[alias] = new ManagedRuntimeRoute(
                 alias,
                 protocol,
                 modelId,
-                new Uri(providerUrl),
-                apiKey,
+                endpoint.ProviderUri,
+                endpoint.ApiKey,
                 endpoint.AnthropicVersion)
             {
                 ClaudeAllowed = inClaude,
                 CodexAllowed = inCodex,
-                CodexEfforts = inCodex ? toolConfiguration.Codex.Candidates.First(c => c.Alias == alias).SupportedEfforts.ToArray() : null
+                CodexEfforts = inCodex ? codexCandidates.First(c => c.Alias == alias).SupportedEfforts.ToArray() : null
             };
         }
-        managedRuntimeRoutes = routes;
+
+        // Each client's order is independent: Claude tiers, then Codex's candidate order.
+        var claudeModels = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+        var codexModels = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+        foreach (var alias in claudeAliases) AddOriginalModel(claudeModels, routes[alias], "Claude Code");
+        foreach (var candidate in codexCandidates) AddOriginalModel(codexModels, routes[candidate.Alias], "Codex");
+        var fallbackProviders = new Dictionary<ApiRouteKind, ManagedProviderBinding>();
+        if (toolConfiguration.ModelIdMode == ManagedModelIdMode.OriginalId)
+        {
+            // Missing fallback credentials must not prevent configured cross-protocol models from working.
+            if (toolConfiguration.Claude.Enabled)
+                fallbackProviders[ApiRouteKind.AnthropicMessages] = BuildManagedProviderBinding(ApiRouteKind.AnthropicMessages);
+            if (toolConfiguration.Codex.Enabled)
+                fallbackProviders[ApiRouteKind.Responses] = BuildManagedProviderBinding(ApiRouteKind.Responses);
+        }
+        managedRuntimeSnapshot = new ManagedRuntimeSnapshot
+        {
+            ModelIdMode = toolConfiguration.ModelIdMode,
+            ClaudeEnabled = toolConfiguration.Claude.Enabled,
+            CodexEnabled = toolConfiguration.Codex.Enabled,
+            AliasRoutes = routes,
+            ClaudeModels = claudeModels,
+            CodexModels = codexModels,
+            FallbackProviders = fallbackProviders
+        };
+    }
+
+    private void AddOriginalModel(Dictionary<string, ManagedRuntimeRoute> models, ManagedRuntimeRoute route, string client)
+    {
+        if (!models.TryAdd(route.ModelId, route) && models[route.ModelId].Protocol != route.Protocol
+            && toolConfiguration.ModelIdMode == ManagedModelIdMode.OriginalId)
+            AppendInternalLog($"{client} model ID conflict: {route.ModelId}; using first configured protocol {models[route.ModelId].Protocol}.");
+    }
+
+    private ManagedProviderBinding BuildManagedProviderBinding(ApiRouteKind protocol)
+    {
+        if (!providerConfigs.TryGetValue(protocol, out var config) || string.IsNullOrWhiteSpace(config.ProviderUrl))
+            return new(null, $"Provider URL is not configured for {GetRouteKindDisplayName(protocol)}.");
+        if (!providerApiKeys.TryGetValue(protocol, out var apiKey) || string.IsNullOrWhiteSpace(apiKey))
+            return new(null, $"Provider API key is not stored for {GetRouteKindDisplayName(protocol)}.");
+        try
+        {
+            return new(new ManagedProviderEndpoint(new Uri(ValidateProviderUrl(protocol, config.ProviderUrl)), apiKey, config.AnthropicVersion), string.Empty);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return new(null, ex.Message);
+        }
     }
 
     private bool TryResolveManagedRoute(byte[] requestBody, RelayRoute toolRoute, out RelayRoute resolvedRoute, out string error)
@@ -299,31 +342,73 @@ internal sealed partial class RelayEngine
         error = string.Empty;
         try
         {
+            var snapshot = managedRuntimeSnapshot;
+            var isCodex = toolRoute.FromProtocol == ApiRouteKind.Responses;
+            if (!toolRoute.IsManagedTool || toolRoute.FromProtocol is not (ApiRouteKind.Responses or ApiRouteKind.AnthropicMessages))
+            {
+                error = "This request does not use a managed client route.";
+                return false;
+            }
+            if (isCodex ? !snapshot.CodexEnabled : !snapshot.ClaudeEnabled)
+            {
+                error = "The requesting tool is not enabled.";
+                return false;
+            }
             using var document = JsonDocument.Parse(requestBody);
             if (document.RootElement.ValueKind != JsonValueKind.Object
                 || !document.RootElement.TryGetProperty("model", out var modelElement)
                 || modelElement.ValueKind != JsonValueKind.String)
             {
-                error = "Managed tool request must contain a model alias.";
+                error = "Managed tool request must contain a model ID.";
                 return false;
             }
 
-            var alias = modelElement.GetString() ?? string.Empty;
-            if (!TryParseManagedModelAlias(alias, out _, out _))
+            var model = modelElement.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(model))
             {
-                error = "Managed tool model alias is malformed.";
+                error = "Managed tool model ID cannot be empty.";
                 return false;
             }
-            if (!managedRuntimeRoutes.TryGetValue(alias, out var managedRoute))
+            ManagedRuntimeRoute? managedRoute;
+            var originalModels = isCodex ? snapshot.CodexModels : snapshot.ClaudeModels;
+            if (snapshot.ModelIdMode == ManagedModelIdMode.OriginalId && originalModels.TryGetValue(model, out managedRoute))
             {
-                error = "Managed tool model is not active or registered.";
-                return false;
+                // Prefer a literal configured model ID, even if its name resembles a relay alias.
             }
-
-            if (toolRoute.FromProtocol == ApiRouteKind.Responses ? !managedRoute.CodexAllowed : !managedRoute.ClaudeAllowed)
+            else if (snapshot.ModelIdMode == ManagedModelIdMode.ProtocolAlias || TryParseManagedModelAlias(model, out _, out _))
             {
-                error = "This model is not enabled for the requesting tool.";
-                return false;
+                // Original-ID mode also accepts active aliases from sessions created before a switch.
+                if (!TryParseManagedModelAlias(model, out _, out _))
+                {
+                    error = "Managed tool model alias is malformed.";
+                    return false;
+                }
+                if (!snapshot.AliasRoutes.TryGetValue(model, out managedRoute))
+                {
+                    error = "Managed tool model is not active or registered.";
+                    return false;
+                }
+                if (isCodex ? !managedRoute.CodexAllowed : !managedRoute.ClaudeAllowed)
+                {
+                    error = "This model is not enabled for the requesting tool.";
+                    return false;
+                }
+            }
+            else
+            {
+                if (!snapshot.FallbackProviders.TryGetValue(toolRoute.FromProtocol, out var binding) || binding.Endpoint == null)
+                {
+                    error = binding?.Error ?? "Fallback provider is not configured.";
+                    return false;
+                }
+                var endpoint = binding.Endpoint;
+                managedRoute = new ManagedRuntimeRoute(model, toolRoute.FromProtocol, model,
+                    endpoint.ProviderUri, endpoint.ApiKey, endpoint.AnthropicVersion)
+                {
+                    ClaudeAllowed = !isCodex,
+                    CodexAllowed = isCodex
+                };
+                AppendInternalLog($"Managed model {model} is not configured for {(isCodex ? "Codex" : "Claude Code")}; forwarding with incoming protocol {toolRoute.FromProtocol}.");
             }
 
             resolvedRoute = new RelayRoute(managedRoute.Protocol, toolRoute.FromProtocol, true, managedRoute);
@@ -472,10 +557,11 @@ internal sealed partial class RelayEngine
     {
         var path = GetClaudeSettingsPath();
         var existingContent = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
-        return BuildClaudeSettingsContent(existingContent, localUri, toolConfiguration.Claude);
+        return BuildClaudeSettingsContent(existingContent, localUri, toolConfiguration.Claude, toolConfiguration.ModelIdMode);
     }
 
-    private static byte[] BuildClaudeSettingsContent(string existingContent, Uri localUri, ClaudeToolSettings settings)
+    internal static byte[] BuildClaudeSettingsContent(string existingContent, Uri localUri, ClaudeToolSettings settings,
+        ManagedModelIdMode modelIdMode = ManagedModelIdMode.ProtocolAlias)
     {
         JsonObject root;
         try
@@ -491,9 +577,9 @@ internal sealed partial class RelayEngine
         root["env"] = env;
         env["ANTHROPIC_BASE_URL"] = BuildLocalToolBaseUrl(localUri, "claude");
         env["ANTHROPIC_AUTH_TOKEN"] = "APIRELAY";
-        SetClaudeModelEnvironment(env, "HAIKU", settings.HaikuModelAlias);
-        SetClaudeModelEnvironment(env, "SONNET", settings.SonnetModelAlias);
-        SetClaudeModelEnvironment(env, "OPUS", settings.OpusModelAlias);
+        SetClaudeModelEnvironment(env, "HAIKU", settings.HaikuModelAlias, modelIdMode);
+        SetClaudeModelEnvironment(env, "SONNET", settings.SonnetModelAlias, modelIdMode);
+        SetClaudeModelEnvironment(env, "OPUS", settings.OpusModelAlias, modelIdMode);
         env["ENABLE_TOOL_SEARCH"] = settings.EnableToolSearch ? "true" : "false";
         env["CLAUDE_CODE_EFFORT_LEVEL"] = settings.UseMaximumEffort ? "max" : "high";
         return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
@@ -503,10 +589,11 @@ internal sealed partial class RelayEngine
     {
         var path = GetCodexSettingsPath();
         var existingContent = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
-        return BuildCodexSettingsContent(existingContent, localUri, toolConfiguration.Codex);
+        return BuildCodexSettingsContent(existingContent, localUri, toolConfiguration.Codex, toolConfiguration.ModelIdMode);
     }
 
-    internal static byte[] BuildCodexSettingsContent(string existingContent, Uri localUri, CodexToolSettings settings)
+    internal static byte[] BuildCodexSettingsContent(string existingContent, Uri localUri, CodexToolSettings settings,
+        ManagedModelIdMode modelIdMode = ManagedModelIdMode.ProtocolAlias)
     {
         TomlTable root;
         if (!string.IsNullOrWhiteSpace(existingContent))
@@ -519,7 +606,7 @@ internal sealed partial class RelayEngine
         }
 
         root["model_provider"] = "apirelay";
-        root["model"] = settings.ModelAlias;
+        root["model"] = GetManagedClientModelId(settings.ModelAlias, modelIdMode);
         root["model_reasoning_effort"] = "high";
         SetOptionalTomlInteger(root, "model_context_window", settings.ModelContextWindow);
         SetOptionalTomlInteger(root, "model_auto_compact_token_limit", settings.ModelAutoCompactTokenLimit);
@@ -538,9 +625,9 @@ internal sealed partial class RelayEngine
         return Encoding.UTF8.GetBytes(TomlSerializer.Serialize(root));
     }
 
-    private static void SetClaudeModelEnvironment(JsonObject env, string tier, string alias)
+    private static void SetClaudeModelEnvironment(JsonObject env, string tier, string alias, ManagedModelIdMode modelIdMode)
     {
-        env[$"ANTHROPIC_DEFAULT_{tier}_MODEL"] = alias;
+        env[$"ANTHROPIC_DEFAULT_{tier}_MODEL"] = GetManagedClientModelId(alias, modelIdMode);
         env[$"ANTHROPIC_DEFAULT_{tier}_MODEL_NAME"] = TryParseManagedModelAlias(alias, out _, out var modelId) ? modelId : alias;
     }
 

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 
 namespace APIRelay
 {
@@ -105,11 +106,25 @@ namespace APIRelay
         {
             private readonly Dictionary<int, ToolCallStreamState> toolCallsByAnthropicIndex = new();
 
-            public StreamingProtocolConversionState(string model)
+            public StreamingProtocolConversionState(string model, byte[]? requestBody = null)
             {
                 Model = model;
+                AnthropicTools = requestBody == null ? new AnthropicToolMap(null) : ReadAnthropicToolMap(requestBody);
             }
 
+            public AnthropicToolMap AnthropicTools { get; }
+            public bool ProviderCompleted { get; set; }
+            public bool TerminalSent { get; set; }
+            public JsonObject? ErrorObject { get; set; }
+            public int NextResponsesOutputIndex { get; set; }
+            public int ResponsesTextOutputIndex { get; set; } = -1;
+            public SortedDictionary<int, JsonObject> ServerOutputs { get; } = new();
+            public Dictionary<int, JsonObject> SearchBlocks { get; } = new();
+            public Dictionary<int, StringBuilder> SearchArguments { get; } = new();
+            public int NextSequenceNumber { get; set; }
+            public Dictionary<int, int> TextBlockStarts { get; } = new();
+            public Dictionary<int, JsonArray> TextBlockCitations { get; } = new();
+            public JsonArray ResponseAnnotations { get; } = [];
             public string Id { get; set; } = string.Empty;
             public string Model { get; set; }
             public bool Created { get; set; }
@@ -155,6 +170,11 @@ namespace APIRelay
             public int OpenAiIndex { get; } = openAiIndex;
             public string Id { get; set; } = id;
             public string Name { get; set; } = name;
+            public AnthropicToolBinding? Binding { get; set; }
+            public int ResponsesOutputIndex { get; set; } = -1;
+            public bool CustomInputSent { get; set; }
+            public bool WrappedArgumentsSent { get; set; }
+            public bool Closed { get; set; }
             public bool HasArgumentsDelta { get; set; }
             public string ResponsesItemId { get; } = "fc_" + Guid.NewGuid().ToString("N");
             public StringBuilder Arguments { get; } = new();
@@ -434,8 +454,15 @@ namespace APIRelay
 
         internal sealed class ToolConfigurationSettings
         {
+            public ManagedModelIdMode ModelIdMode { get; set; } = ManagedModelIdMode.ProtocolAlias;
             public ClaudeToolSettings Claude { get; set; } = new();
             public CodexToolSettings Codex { get; set; } = new();
+        }
+
+        internal enum ManagedModelIdMode
+        {
+            ProtocolAlias,
+            OriginalId
         }
 
         internal sealed class ClaudeToolSettings
@@ -572,6 +599,21 @@ namespace APIRelay
             public IReadOnlyCollection<ReasoningEffort>? CodexEfforts { get; init; }
             public bool ClaudeAllowed { get; init; }
             public bool CodexAllowed { get; init; }
+        }
+
+        private sealed record ManagedProviderEndpoint(Uri ProviderUri, string ApiKey, string AnthropicVersion);
+
+        private sealed record ManagedProviderBinding(ManagedProviderEndpoint? Endpoint, string Error);
+
+        private sealed class ManagedRuntimeSnapshot
+        {
+            public ManagedModelIdMode ModelIdMode { get; init; }
+            public bool ClaudeEnabled { get; init; }
+            public bool CodexEnabled { get; init; }
+            public IReadOnlyDictionary<string, ManagedRuntimeRoute> AliasRoutes { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+            public IReadOnlyDictionary<string, ManagedRuntimeRoute> ClaudeModels { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+            public IReadOnlyDictionary<string, ManagedRuntimeRoute> CodexModels { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+            public IReadOnlyDictionary<ApiRouteKind, ManagedProviderBinding> FallbackProviders { get; init; } = new Dictionary<ApiRouteKind, ManagedProviderBinding>();
         }
 
         internal sealed class ManagedConfigurationApplyState

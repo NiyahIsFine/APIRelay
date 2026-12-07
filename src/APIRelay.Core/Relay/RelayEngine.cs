@@ -29,7 +29,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
     private volatile List<RegisteredModelConfig> registeredModels = [];
     private readonly Dictionary<ApiRouteKind, ProviderEndpointConfig> providerConfigs = CreateDefaultProviderConfigs();
     private readonly Dictionary<ApiRouteKind, string> providerApiKeys = [];
-    private volatile IReadOnlyDictionary<string, ManagedRuntimeRoute> managedRuntimeRoutes = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+    private volatile ManagedRuntimeSnapshot managedRuntimeSnapshot = new();
     private ToolConfigurationSettings toolConfiguration = new();
     private AppLanguage currentLanguage = AppLanguage.Chinese;
     private volatile bool protocolTraceVisible;
@@ -144,6 +144,8 @@ internal sealed partial class RelayEngine : IAsyncDisposable
                 .Where(m => Enum.IsDefined(m.Protocol) && !string.IsNullOrWhiteSpace(m.ModelId))
                 .DistinctBy(m => (m.Protocol, m.ModelId)));
             toolConfiguration = saved.ToolConfiguration ?? new();
+            if (!Enum.IsDefined(toolConfiguration.ModelIdMode))
+                toolConfiguration.ModelIdMode = ManagedModelIdMode.ProtocolAlias;
             toolConfiguration.Claude ??= new();
             toolConfiguration.Codex ??= new();
             toolConfiguration.Codex.Normalize();
@@ -237,7 +239,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
         var restored = RestoreManagedToolConfigurations();
         toolConfiguration.Claude.Enabled = false;
         toolConfiguration.Codex.Enabled = false;
-        managedRuntimeRoutes = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
+        managedRuntimeSnapshot = new();
         if (clearRunIntent) relayShouldRun = false;
         SaveSettings();
         RunningChanged?.Invoke();
@@ -286,7 +288,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
                         : "This model is in use by Claude Code. Select another model in client settings before removing it.");
             }
             var previous = registeredModels;
-            var previousRoutes = managedRuntimeRoutes;
+            var previousRoutes = managedRuntimeSnapshot;
             try
             {
                 registeredModels = updated;
@@ -296,7 +298,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
             catch
             {
                 registeredModels = previous;
-                managedRuntimeRoutes = previousRoutes;
+                managedRuntimeSnapshot = previousRoutes;
                 throw;
             }
         }
@@ -308,6 +310,8 @@ internal sealed partial class RelayEngine : IAsyncDisposable
         await lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (!Enum.IsDefined(draft.ModelIdMode))
+                throw new ArgumentException("Invalid managed model ID mode.");
             draft.Codex.Normalize();
             var previous = toolConfiguration;
             if (!IsRunning && (draft.Claude.Enabled || draft.Codex.Enabled))

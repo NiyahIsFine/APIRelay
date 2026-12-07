@@ -11,6 +11,23 @@
           <TextBlock Text="{loc:Tr ManagedHint}" Style="{StaticResource Subtitle}" />
         </StackPanel>
       </Border>
+      <Border>
+        <Border.Style>
+          <Style TargetType="Border" BasedOn="{StaticResource Card}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                <Setter Property="IsEnabled" Value="False" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+        <StackPanel>
+          <ui:ToggleSwitch Content="{loc:Tr UseOriginalModelIds}" IsChecked="{Binding UseOriginalModelIds}"
+                           AutomationProperties.Name="{loc:Tr UseOriginalModelIds}" />
+          <TextBlock Text="{loc:Tr ModelIdModeHint}" Style="{StaticResource Subtitle}" Margin="0,10,0,0" TextWrapping="Wrap" />
+          <TextBlock Text="{loc:Tr OriginalIdRoutingHint}" Style="{StaticResource Subtitle}" Margin="0,6,0,0" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
       <Grid>
         <Grid.Style>
           <Style TargetType="Grid">

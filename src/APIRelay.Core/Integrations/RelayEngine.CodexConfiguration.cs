@@ -24,17 +24,20 @@ internal sealed partial class RelayEngine
     }
 
     internal static byte[] BuildCodexCatalogContent(CodexToolSettings settings,
-        CodexOfficialModelCatalog? officialCatalog = null)
+        CodexOfficialModelCatalog? officialCatalog = null, ManagedModelIdMode modelIdMode = ManagedModelIdMode.ProtocolAlias)
     {
         var models = new JsonArray();
-        foreach (var candidate in settings.Candidates)
+        var candidates = modelIdMode == ManagedModelIdMode.OriginalId
+            ? settings.Candidates.DistinctBy(c => c.ModelId, StringComparer.Ordinal)
+            : settings.Candidates;
+        foreach (var candidate in candidates)
         {
             var levels = new JsonArray();
             foreach (var effort in candidate.SupportedEfforts)
                 levels.Add(new JsonObject { ["effort"] = effort.ToWire(), ["description"] = effort.ToWire() });
             var model = new JsonObject
             {
-                ["slug"] = candidate.Alias,
+                ["slug"] = GetManagedClientModelId(candidate.Alias, modelIdMode),
                 ["display_name"] = $"{(string.IsNullOrWhiteSpace(candidate.DisplayName) ? candidate.ModelId : candidate.DisplayName)} · {GetRouteKindDisplayName(candidate.Protocol)}",
                 ["description"] = string.IsNullOrWhiteSpace(candidate.ModelDescription) ? candidate.ModelId : candidate.ModelDescription,
                 ["default_reasoning_level"] = candidate.ResolveDefaultEffort()?.ToWire(),
