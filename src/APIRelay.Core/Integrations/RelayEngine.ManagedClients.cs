@@ -283,7 +283,8 @@ internal sealed partial class RelayEngine
             {
                 ClaudeAllowed = inClaude,
                 CodexAllowed = inCodex,
-                CodexEfforts = inCodex ? codexCandidates.First(c => c.Alias == alias).SupportedEfforts.ToArray() : null
+                CodexEfforts = inCodex ? codexCandidates.First(c => c.Alias == alias).SupportedEfforts.ToArray() : null,
+                CodexMaxOutputTokens = inCodex ? codexCandidates.First(c => c.Alias == alias).MaxOutputTokens : null
             };
         }
 

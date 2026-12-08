@@ -18,6 +18,8 @@ internal sealed partial class ShellViewModel
     private CodexCandidate? selectedCandidate;
     private RegisteredModelConfig? selectedRegistration;
     private string candidateContext = "";
+    private string candidateMaxInputTokens = "";
+    private string candidateMaxOutputTokens = "";
     private string candidateDisplayName = "";
     private string candidateDefault = "";
     private bool loadingCandidate;
@@ -50,6 +52,8 @@ internal sealed partial class ShellViewModel
     }
     public bool HasCandidate => SelectedCandidate != null;
     public string CandidateContext { get => candidateContext; set => Set(ref candidateContext, value); }
+    public string CandidateMaxInputTokens { get => candidateMaxInputTokens; set => Set(ref candidateMaxInputTokens, value); }
+    public string CandidateMaxOutputTokens { get => candidateMaxOutputTokens; set => Set(ref candidateMaxOutputTokens, value); }
     public string CandidateDisplayName { get => candidateDisplayName; set => Set(ref candidateDisplayName, value); }
     public string CandidateDefault { get => candidateDefault; set => Set(ref candidateDefault, value); }
     public IReadOnlyList<Choice> DefaultEffortOptions => new[] { new Choice("", T["Auto"]) }.Concat(
@@ -62,6 +66,7 @@ internal sealed partial class ShellViewModel
     public ICommand RemoveRegistrationCommand { get; private set; } = null!;
     public ICommand RemoveCandidateCommand { get; private set; } = null!;
     public ICommand SaveCandidateCommand { get; private set; } = null!;
+    public ICommand RefreshCandidateMetadataCommand { get; private set; } = null!;
 
     private void InitializeModelCommands()
     {
@@ -137,16 +142,41 @@ internal sealed partial class ShellViewModel
         {
             if (SelectedCandidate == null) return;
             var context = ParsePositive(CandidateContext);
-            var candidate = SelectedCandidate;
+            var maxInputTokens = ParsePositive(CandidateMaxInputTokens);
+            var maxOutputTokens = ParsePositive(CandidateMaxOutputTokens);
+            if (context.HasValue && maxOutputTokens >= context)
+                throw new ArgumentException(T["OutputLimitExceedsContext"]);
+            var candidate = SelectedCandidate.Clone();
             candidate.DisplayName = CandidateDisplayName.Trim();
+            candidate.ContextIsManual |= context != candidate.ContextWindow;
+            candidate.InputLimitIsManual |= maxInputTokens != candidate.MaxInputTokens;
+            candidate.OutputLimitIsManual |= maxOutputTokens != candidate.MaxOutputTokens;
             candidate.ContextWindow = context;
-            candidate.ContextIsManual = true;
+            candidate.MaxInputTokens = maxInputTokens;
+            candidate.MaxOutputTokens = maxOutputTokens;
             candidate.EffortsAreManual = true;
             candidate.SupportedEfforts = CandidateEfforts.Where(e => e.IsSelected).Select(e => e.Value).ToList();
             candidate.DefaultEffort = ReasoningEfforts.TryParse(CandidateDefault, out var effort) ? effort : null;
             candidate.Normalize();
-            await SaveCandidateListAsync();
+            await SaveCandidateListAsync(Candidates.Select(c => c.Alias == candidate.Alias ? candidate : c));
             SelectedCandidate = Candidates.FirstOrDefault(c => c.Alias == candidate.Alias);
+        }, () => SelectedCandidate != null);
+        RefreshCandidateMetadataCommand = Command(async () =>
+        {
+            if (SelectedCandidate == null) return;
+            var candidate = SelectedCandidate.Clone();
+            var providerUrl = engine.Providers.First(p => p.RouteKind == candidate.Protocol).ProviderUrl;
+            var metadata = await ModelsDevMetadata.FetchAsync(metadataClient, providerUrl, [candidate.ModelId], lifetime.Token);
+            var reference = metadata.GetValueOrDefault(candidate.ModelId, CodexModelMetadata.Unknown);
+            if (string.IsNullOrWhiteSpace(reference.Source))
+            {
+                Notify(T["TokenLimitReferenceUnavailable"]);
+                return;
+            }
+            candidate.FillMissingMetadata(reference);
+            if (candidate.ContextWindow.HasValue && candidate.MaxOutputTokens >= candidate.ContextWindow)
+                throw new ArgumentException(T["OutputLimitExceedsContext"]);
+            await SaveCandidateListAsync(Candidates.Select(c => c.Alias == candidate.Alias ? candidate : c));
         }, () => SelectedCandidate != null);
     }
     private DiscoveryRow ManualRow()
@@ -229,6 +259,8 @@ internal sealed partial class ShellViewModel
         {
             CandidateDisplayName = SelectedCandidate?.DisplayName ?? "";
             CandidateContext = SelectedCandidate?.ContextWindow?.ToString() ?? "";
+            CandidateMaxInputTokens = SelectedCandidate?.MaxInputTokens?.ToString() ?? "";
+            CandidateMaxOutputTokens = SelectedCandidate?.MaxOutputTokens?.ToString() ?? "";
             foreach (var choice in CandidateEfforts) choice.IsSelected = SelectedCandidate?.SupportedEfforts.Contains(choice.Value) ?? false;
             Raise(nameof(DefaultEffortOptions));
             CandidateDefault = SelectedCandidate?.DefaultEffort?.ToWire() ?? "";

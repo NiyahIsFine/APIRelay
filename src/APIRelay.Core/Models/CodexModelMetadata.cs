@@ -33,6 +33,8 @@ internal static class ReasoningEfforts
 internal sealed record CodexModelMetadata(long? ContextWindow, ReasoningEffort[] Efforts, string Source, string ReasoningType)
 {
     public static CodexModelMetadata Unknown { get; } = new(null, [], "", "");
+    public long? MaxInputTokens { get; init; }
+    public long? MaxOutputTokens { get; init; }
     public string Description { get; init; } = "";
     public CodexModelCapabilities Capabilities { get; init; } = new();
 }
@@ -94,10 +96,8 @@ internal static class ModelsDevMetadata
     {
         if (!provider.Value.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Object
             || !models.TryGetProperty(id, out var model) || model.ValueKind != JsonValueKind.Object) return null;
-        long? context = null;
-        if (model.TryGetProperty("limit", out var limit) && limit.ValueKind == JsonValueKind.Object
-            && limit.TryGetProperty("context", out var window) && window.ValueKind == JsonValueKind.Number
-            && window.TryGetInt64(out var count) && count > 0) context = count;
+        model.TryGetProperty("limit", out var limit);
+        var context = ReadPositiveLimit(limit, "context");
         var efforts = new List<ReasoningEffort>();
         var kinds = new List<string>();
         if (model.TryGetProperty("reasoning_options", out var options))
@@ -108,11 +108,18 @@ internal static class ModelsDevMetadata
         }
         return new(context, efforts.Distinct().Order().ToArray(), $"models.dev · {provider.Name}/{id}", string.Join(",", kinds.Distinct()))
         {
+            MaxInputTokens = ReadPositiveLimit(limit, "input"),
+            MaxOutputTokens = ReadPositiveLimit(limit, "output"),
             Description = model.TryGetProperty("description", out var description) && description.ValueKind == JsonValueKind.String
                 ? description.GetString() ?? "" : "",
             Capabilities = CodexModelCapabilities.FromModelsDev(model)
         };
     }
+
+    private static long? ReadPositiveLimit(JsonElement limit, string name) =>
+        limit.ValueKind == JsonValueKind.Object && limit.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) && count > 0
+            ? count : null;
 
     private static void ReadReasoningOption(JsonElement option, List<ReasoningEffort> efforts, List<string> kinds)
     {

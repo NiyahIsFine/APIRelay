@@ -107,6 +107,8 @@
               <DataGridTextColumn Header="{loc:Tr Protocol}" Binding="{Binding Protocol}" Width="165" />
               <DataGridTextColumn Header="{loc:Tr ModelId}" Binding="{Binding ModelId}" Width="2*" />
               <DataGridTextColumn Header="{loc:Tr ContextWindow}" Binding="{Binding ContextWindow}" Width="130" />
+              <DataGridTextColumn Header="{loc:Tr MaxInputTokens}" Binding="{Binding MaxInputTokens}" Width="140" />
+              <DataGridTextColumn Header="{loc:Tr MaxOutputTokens}" Binding="{Binding MaxOutputTokens}" Width="140" />
             </DataGrid.Columns>
           </DataGrid>
           <TextBlock Text="{loc:Tr SelectCandidate}" Style="{StaticResource Subtitle}" Margin="0,12,0,0" />
@@ -120,6 +122,10 @@
               <TextBox Text="{Binding CandidateDisplayName, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
               <TextBlock Text="{loc:Tr ContextWindow}" Style="{StaticResource FieldLabel}" />
               <TextBox Text="{Binding CandidateContext, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
+              <TextBlock Text="{loc:Tr MaxInputTokens}" Style="{StaticResource FieldLabel}" />
+              <TextBox Text="{Binding CandidateMaxInputTokens, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
+              <TextBlock Text="{loc:Tr MaxOutputTokens}" Style="{StaticResource FieldLabel}" />
+              <TextBox Text="{Binding CandidateMaxOutputTokens, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
             </StackPanel>
             <StackPanel Grid.Column="1">
               <TextBlock Text="{loc:Tr Efforts}" Style="{StaticResource FieldLabel}" />
@@ -141,6 +147,7 @@
           </Grid>
           <StackPanel Orientation="Horizontal" Margin="0,20,0,0" Visibility="{Binding HasCandidate, Converter={StaticResource BoolVisibility}}">
             <ui:Button Content="{loc:Tr SaveCandidate}" Command="{Binding SaveCandidateCommand}" Style="{StaticResource PrimaryAction}" />
+            <ui:Button Content="{loc:Tr RefreshCandidateMetadata}" Command="{Binding RefreshCandidateMetadataCommand}" ToolTip="{loc:Tr RefreshCandidateMetadataHint}" Style="{StaticResource Action}" Margin="12,0,0,0" />
           </StackPanel>
         </StackPanel>
       </Border>

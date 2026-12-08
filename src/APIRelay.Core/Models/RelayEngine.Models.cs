@@ -529,12 +529,16 @@ namespace APIRelay
             public string ModelId { get; set; } = "";
             public string DisplayName { get; set; } = "";
             public long? ContextWindow { get; set; }
+            public long? MaxInputTokens { get; set; }
+            public long? MaxOutputTokens { get; set; }
             public List<ReasoningEffort> SupportedEfforts { get; set; } = new();
             public ReasoningEffort? DefaultEffort { get; set; }
             public string MetadataSource { get; set; } = "";
             public string ModelDescription { get; set; } = "";
             public CodexModelCapabilities Capabilities { get; set; } = new();
             public bool ContextIsManual { get; set; }
+            public bool InputLimitIsManual { get; set; }
+            public bool OutputLimitIsManual { get; set; }
             public bool EffortsAreManual { get; set; }
             [JsonIgnore] public string Alias => CreateManagedModelAlias(Protocol, ModelId);
             public CodexCandidate Clone() => new()
@@ -543,12 +547,16 @@ namespace APIRelay
                 ModelId = ModelId,
                 DisplayName = DisplayName,
                 ContextWindow = ContextWindow,
+                MaxInputTokens = MaxInputTokens,
+                MaxOutputTokens = MaxOutputTokens,
                 SupportedEfforts = SupportedEfforts.ToList(),
                 DefaultEffort = DefaultEffort,
                 MetadataSource = MetadataSource,
                 ModelDescription = ModelDescription,
                 Capabilities = (Capabilities ?? new()).Clone(),
                 ContextIsManual = ContextIsManual,
+                InputLimitIsManual = InputLimitIsManual,
+                OutputLimitIsManual = OutputLimitIsManual,
                 EffortsAreManual = EffortsAreManual
             };
 
@@ -559,6 +567,21 @@ namespace APIRelay
                 return SupportedEfforts.Where(Enum.IsDefined).Order().Select(e => (ReasoningEffort?)e).FirstOrDefault();
             }
 
+            public long? ResolveInputContextWindow()
+            {
+                var context = ContextWindow is > 0 ? ContextWindow : null;
+                // The default output budget and the input must fit in the same context.
+                if (context is > 0 && MaxOutputTokens is > 0 && MaxOutputTokens < context)
+                    context -= MaxOutputTokens;
+                return (context, MaxInputTokens) switch
+                {
+                    (> 0, > 0) => Math.Min(context.Value, MaxInputTokens.Value),
+                    (> 0, _) => context,
+                    (_, > 0) => MaxInputTokens,
+                    _ => null
+                };
+            }
+
             public void Normalize()
             {
                 Capabilities ??= new();
@@ -566,14 +589,20 @@ namespace APIRelay
                 SupportedEfforts = (SupportedEfforts ?? []).Where(Enum.IsDefined).Distinct().Order().ToList();
                 DefaultEffort = ResolveDefaultEffort();
                 if (ContextWindow <= 0) ContextWindow = null;
+                if (MaxInputTokens <= 0) MaxInputTokens = null;
+                if (MaxOutputTokens <= 0) MaxOutputTokens = null;
             }
 
             public void FillMissingMetadata(CodexModelMetadata metadata)
             {
-                if (!ContextIsManual && ContextWindow == null && metadata.ContextWindow is > 0)
+                if (!ContextIsManual && metadata.ContextWindow is > 0)
                 {
                     ContextWindow = metadata.ContextWindow;
                 }
+                if (!InputLimitIsManual && metadata.MaxInputTokens is > 0)
+                    MaxInputTokens = metadata.MaxInputTokens;
+                if (!OutputLimitIsManual && metadata.MaxOutputTokens is > 0)
+                    MaxOutputTokens = metadata.MaxOutputTokens;
                 if (!EffortsAreManual && SupportedEfforts.Count == 0 && metadata.Efforts.Length > 0)
                 {
                     SupportedEfforts = metadata.Efforts.ToList();
@@ -597,6 +626,7 @@ namespace APIRelay
             string AnthropicVersion)
         {
             public IReadOnlyCollection<ReasoningEffort>? CodexEfforts { get; init; }
+            public long? CodexMaxOutputTokens { get; init; }
             public bool ClaudeAllowed { get; init; }
             public bool CodexAllowed { get; init; }
         }

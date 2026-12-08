@@ -728,9 +728,12 @@ namespace APIRelay
                 {
                     routedRequestBody = NormalizeCodexPageContext(routedRequestBody);
                 }
-                providerRequestBody = TransformRequestBody(routedRequestBody, relayRoute.FromProtocol, relayRoute.ToProtocol);
                 if (relayRoute.FromProtocol == ApiRouteKind.Responses && relayRoute.ManagedRoute?.CodexEfforts is { } efforts)
-                    providerRequestBody = ApplyCodexReasoning(routedRequestBody, providerRequestBody, relayRoute.ToProtocol, efforts);
+                    providerRequestBody = BuildCodexProviderRequest(routedRequestBody, relayRoute.ToProtocol,
+                        efforts, relayRoute.ManagedRoute.CodexMaxOutputTokens,
+                        useMaxCompletionTokens: relayRoute.ManagedRoute.ProviderUri.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase));
+                else
+                    providerRequestBody = TransformRequestBody(routedRequestBody, relayRoute.FromProtocol, relayRoute.ToProtocol);
 
                 providerRequest.Content = new ByteArrayContent(providerRequestBody);
 
