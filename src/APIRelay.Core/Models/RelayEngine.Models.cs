@@ -62,6 +62,7 @@ namespace APIRelay
         internal sealed class RequestRecord
         {
             public DateTime Timestamp { get; set; }
+            public bool IsCodexSubscription { get; set; }
             public string Model { get; set; } = string.Empty;
             public string Path { get; set; } = string.Empty;
             public string Summary { get; set; } = string.Empty;
@@ -479,6 +480,7 @@ namespace APIRelay
 
         internal sealed class CodexToolSettings
         {
+            public bool SubscriptionMode { get; set; }
             public string ModelAlias { get; set; } = string.Empty;
             public string ReasoningEffort { get; set; } = string.Empty;
             public bool PreserveAccountLogin { get; set; } = true;
@@ -489,6 +491,7 @@ namespace APIRelay
 
             public CodexToolSettings Clone() => new()
             {
+                SubscriptionMode = SubscriptionMode,
                 ModelAlias = ModelAlias,
                 ReasoningEffort = ReasoningEffort,
                 PreserveAccountLogin = PreserveAccountLogin,
@@ -511,7 +514,7 @@ namespace APIRelay
                 {
                     selected = Candidates.FirstOrDefault();
                     ModelAlias = selected?.Alias ?? "";
-                    if (selected == null) Enabled = false;
+                    if (selected == null && !SubscriptionMode) Enabled = false;
                 }
                 if (!ReasoningEfforts.TryParse(ReasoningEffort, out var effort) || selected?.SupportedEfforts.Contains(effort) != true)
                     ReasoningEffort = "";
@@ -637,6 +640,7 @@ namespace APIRelay
             public ManagedModelIdMode ModelIdMode { get; init; }
             public bool ClaudeEnabled { get; init; }
             public bool CodexEnabled { get; init; }
+            public bool CodexSubscriptionEnabled { get; init; }
             public IReadOnlyDictionary<string, ManagedRuntimeRoute> AliasRoutes { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
             public IReadOnlyDictionary<string, ManagedRuntimeRoute> ClaudeModels { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);
             public IReadOnlyDictionary<string, ManagedRuntimeRoute> CodexModels { get; init; } = new Dictionary<string, ManagedRuntimeRoute>(StringComparer.Ordinal);

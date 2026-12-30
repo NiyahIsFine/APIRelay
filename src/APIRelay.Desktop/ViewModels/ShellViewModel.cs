@@ -44,7 +44,8 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         RecordsView = CollectionViewSource.GetDefaultView(Records);
         RecordsView.Filter = value => value is RecordRow row &&
             (string.IsNullOrWhiteSpace(RecordSearch) ||
-             $"{row.Model} {row.Summary} {row.Path} {row.StatusCode}".Contains(RecordSearch, StringComparison.OrdinalIgnoreCase));
+             $"{row.Model} {row.Summary} {row.Path} {row.StatusCode}".Contains(RecordSearch, StringComparison.OrdinalIgnoreCase) ||
+             row.IsCodexSubscription && T["CodexSubscription"].Contains(RecordSearch, StringComparison.OrdinalIgnoreCase));
         StartCommand = Command(async () =>
         {
             await clientSaveTask;
@@ -146,7 +147,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     public string CacheReadTotal => snapshot.Sum(r => (long)r.CachedTokens).ToString("N0");
     public string CacheWriteTotal => snapshot.Sum(r => (long)r.CacheCreationTokens).ToString("N0");
     public string TokenTotal => snapshot.Sum(r => (long)r.TotalTokens).ToString("N0");
-    public string CostTotal => Currency(snapshot.Sum(engine.GetCost));
+    public string CostTotal => TotalCurrency(snapshot);
     public string CacheRate
     {
         get
@@ -193,7 +194,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             Raise(nameof(RunningText)); Raise(nameof(ClientProtocols));
             Raise(nameof(TraceRetentionDisplay));
             Raise(nameof(ClientStatus)); Raise(nameof(EffortOptions));
+            RefreshClaudeModelOptions(Haiku, Sonnet, Opus);
             Editor?.RefreshLanguage();
+            RecordsView.Refresh();
+            Raise(nameof(FilteredCount));
             foreach (var row in Records) row.RefreshCostDescription(engine);
             App.CurrentApp.RefreshTray();
         }
@@ -251,6 +255,8 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     public void Notify(string message) { IsError = false; Notice = message; }
     public void ShowError(Exception exception) { IsError = true; Notice = $"{T["Error"]} · {exception.Message}"; }
     private static string Currency(decimal value) => "$" + value.ToString("0.0000", CultureInfo.InvariantCulture);
+    private string TotalCurrency(IReadOnlyList<RequestRecord> records) =>
+        (records.Any(r => r.IsCodexSubscription) ? "≈" : "") + Currency(records.Sum(engine.GetCost));
     private static void OpenDirectory(string path)
     {
         Directory.CreateDirectory(path);
@@ -305,7 +311,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             BubbleTokens = data.today.Sum(r => (long)r.TotalTokens).ToString("N0");
             BubbleInput = CompactTokens(data.today.Sum(r => (long)GetInputTokens(r)));
             BubbleOutput = CompactTokens(data.today.Sum(r => (long)r.CompletionTokens));
-            BubbleCost = Currency(data.today.Sum(engine.GetCost));
+            BubbleCost = TotalCurrency(data.today);
             var totalInput = data.today.Sum(r => (long)GetInputTokens(r));
             BubbleRate = totalInput == 0 ? "0.0%" : ((double)data.today.Sum(r => (long)r.CachedTokens) / totalInput).ToString("P1");
             BuildChart();
@@ -338,7 +344,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private void OnRecord(RequestRecord record) => dispatcher.BeginInvoke(() =>
     {
         QueueRefresh();
-        LastRequestCost = "+" + Currency(engine.GetCost(record));
+        LastRequestCost = (record.IsCodexSubscription ? "≈" : "+") + Currency(engine.GetCost(record));
         Raise(nameof(LastRequestCost));
         App.CurrentApp.ShowCostToast();
     });
@@ -372,6 +378,7 @@ internal sealed record ProtocolOption(ApiRouteKind? Value, string Label);
 internal sealed class RecordRow(RequestRecord record, RelayEngine engine) : ObservableObject
 {
     public DateTime Timestamp => record.Timestamp;
+    public bool IsCodexSubscription => record.IsCodexSubscription;
     public string Model => record.Model;
     public string Path => record.Path;
     public string Summary => record.Summary;

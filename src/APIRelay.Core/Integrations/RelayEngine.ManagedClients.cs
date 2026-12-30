@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -17,6 +18,7 @@ namespace APIRelay;
 internal sealed partial class RelayEngine
 {
     private const string ManagedModelAliasPrefix = "apirelay-v1";
+    private const string CodexSubscriptionRoute = "codex-subscription";
     private static readonly byte[] ProviderSecretEntropy = Encoding.UTF8.GetBytes("APIRelay.ProviderSecrets.v1");
     private void LoadProviderApiKeys(bool migrateLegacy)
     {
@@ -226,7 +228,8 @@ internal sealed partial class RelayEngine
             if (toolConfiguration.Codex.Enabled)
             {
                 ApplyManagedConfiguration(ManagedToolKind.Codex, GetCodexSettingsPath(), BuildCodexSettings(localUri),
-                    BuildCodexCatalogContent(toolConfiguration.Codex, modelIdMode: toolConfiguration.ModelIdMode));
+                    toolConfiguration.Codex.SubscriptionMode ? null :
+                        BuildCodexCatalogContent(toolConfiguration.Codex, modelIdMode: toolConfiguration.ModelIdMode));
             }
         }
         catch
@@ -246,7 +249,9 @@ internal sealed partial class RelayEngine
             ? registeredModels.Select(m => m.Alias).ToHashSet(StringComparer.Ordinal) : [];
         if (selectedTiers.Any(alias => !claudeAliases.Contains(alias)))
             throw new InvalidOperationException("Select a registered model for each Claude Code tier.");
-        var codexCandidates = toolConfiguration.Codex.Enabled
+        // Saved API-mode candidates are inactive when Codex uses its own subscription.
+        var codexApiEnabled = toolConfiguration.Codex.Enabled && !toolConfiguration.Codex.SubscriptionMode;
+        var codexCandidates = codexApiEnabled
             ? toolConfiguration.Codex.Candidates.ToDictionary(c => c.Alias, StringComparer.Ordinal)
             : new Dictionary<string, CodexCandidate>(StringComparer.Ordinal);
         var bindings = new Dictionary<int, ManagedProviderBinding>();
@@ -287,7 +292,7 @@ internal sealed partial class RelayEngine
         foreach (var model in registeredModels)
             if (routes.TryGetValue(model.Alias, out var route) && route.ClaudeAllowed)
                 AddOriginalModel(claudeModels, route, "Claude Code");
-        if (toolConfiguration.Codex.Enabled)
+        if (codexApiEnabled)
             foreach (var candidate in toolConfiguration.Codex.Candidates) AddOriginalModel(codexModels, routes[candidate.Alias], "Codex");
         var fallbackProviders = new Dictionary<ApiRouteKind, ManagedProviderBinding>();
         if (toolConfiguration.ModelIdMode == ManagedModelIdMode.OriginalId)
@@ -295,14 +300,15 @@ internal sealed partial class RelayEngine
             // Missing fallback credentials must not prevent configured cross-protocol models from working.
             if (toolConfiguration.Claude.Enabled)
                 fallbackProviders[ApiRouteKind.AnthropicMessages] = BuildManagedProviderBinding(ApiRouteKind.AnthropicMessages);
-            if (toolConfiguration.Codex.Enabled)
+            if (codexApiEnabled)
                 fallbackProviders[ApiRouteKind.Responses] = BuildManagedProviderBinding(ApiRouteKind.Responses);
         }
         managedRuntimeSnapshot = new ManagedRuntimeSnapshot
         {
             ModelIdMode = toolConfiguration.ModelIdMode,
             ClaudeEnabled = toolConfiguration.Claude.Enabled,
-            CodexEnabled = toolConfiguration.Codex.Enabled,
+            CodexEnabled = codexApiEnabled,
+            CodexSubscriptionEnabled = toolConfiguration.Codex.Enabled && toolConfiguration.Codex.SubscriptionMode,
             AliasRoutes = routes,
             ClaudeModels = claudeModels,
             CodexModels = codexModels,
@@ -603,6 +609,12 @@ internal sealed partial class RelayEngine
             ? effort.ToWire() : selected.ResolveDefaultEffort()?.ToWire();
     }
 
+    // Check the original string: Uri silently normalizes alternate IP spellings, slashes and dot segments.
+    private static bool IsSubscriptionListener(Uri uri) =>
+        uri.IsAbsoluteUri && uri.IsLoopback && uri.Port > 0 && Regex.IsMatch(uri.OriginalString,
+            @"\Ahttp://(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]{1,5})?(?:/(?!\.{1,2}(?:/|\z))[a-z0-9._~-]+)*/?\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static byte[] BuildCodexSettingsContent(string existingContent, Uri localUri, CodexToolSettings settings,
         ManagedModelIdMode modelIdMode = ManagedModelIdMode.ProtocolAlias, string? catalogPath = null)
     {
@@ -616,6 +628,29 @@ internal sealed partial class RelayEngine
             root = new TomlTable();
         }
 
+        var providers = root.TryGetValue("model_providers", out var providersValue) && providersValue is TomlTable existingProviders
+            ? existingProviders
+            : new TomlTable();
+        root["model_providers"] = providers;
+        if (settings.SubscriptionMode)
+        {
+            if (!IsSubscriptionListener(localUri))
+                throw new ArgumentException("Codex subscription mode requires a local loopback URL.", nameof(localUri));
+            const string provider = "apirelay-subscription";
+            root["model_provider"] = provider;
+            // A local catalog overrides native model discovery. The original TOML is restored on stop.
+            root.Remove("model_catalog_json");
+            providers[provider] = new TomlTable
+            {
+                ["name"] = "APIRelay Subscription",
+                ["wire_api"] = "responses",
+                ["requires_openai_auth"] = true,
+                ["supports_websockets"] = true,
+                ["base_url"] = BuildLocalToolBaseUrl(localUri, CodexSubscriptionRoute)
+            };
+            return Encoding.UTF8.GetBytes(TomlSerializer.Serialize(root));
+        }
+
         root["model_provider"] = "apirelay";
         root["model"] = GetManagedClientModelId(settings.ModelAlias, modelIdMode);
         var effort = CodexConfiguredEffort(settings, modelIdMode);
@@ -624,10 +659,6 @@ internal sealed partial class RelayEngine
         SetOptionalTomlInteger(root, "model_context_window", settings.ModelContextWindow);
         SetOptionalTomlInteger(root, "model_auto_compact_token_limit", settings.ModelAutoCompactTokenLimit);
         root["model_catalog_json"] = catalogPath ?? Path.Combine(GetCodexHome(), "apirelay-models.json");
-        var providers = root.TryGetValue("model_providers", out var providersValue) && providersValue is TomlTable existingProviders
-            ? existingProviders
-            : new TomlTable();
-        root["model_providers"] = providers;
         var relayProvider = new TomlTable();
         providers["apirelay"] = relayProvider;
         relayProvider["name"] = "APIRelay";

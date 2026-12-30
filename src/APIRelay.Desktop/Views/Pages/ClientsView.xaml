@@ -7,37 +7,11 @@
       </StackPanel>
       <Border Style="{StaticResource Card}" Background="{DynamicResource AccentSurfaceBrush}" BorderThickness="0">
         <StackPanel>
-          <TextBlock Text="{Binding ClientStatus}" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" Margin="0,0,0,8" />
+          <TextBlock Text="{Binding ClientStatus}" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" Margin="0,0,0,8" TextWrapping="Wrap" />
           <TextBlock Text="{loc:Tr ManagedHint}" Style="{StaticResource Subtitle}" />
         </StackPanel>
       </Border>
-      <Border>
-        <Border.Style>
-          <Style TargetType="Border" BasedOn="{StaticResource Card}">
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                <Setter Property="IsEnabled" Value="False" />
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </Border.Style>
-        <StackPanel>
-          <ui:ToggleSwitch Content="{loc:Tr UseOriginalModelIds}" IsChecked="{Binding UseOriginalModelIds}"
-                           AutomationProperties.Name="{loc:Tr UseOriginalModelIds}" />
-          <TextBlock Text="{loc:Tr ModelIdModeHint}" Style="{StaticResource Subtitle}" Margin="0,10,0,0" TextWrapping="Wrap" />
-          <TextBlock Text="{loc:Tr OriginalIdRoutingHint}" Style="{StaticResource Subtitle}" Margin="0,6,0,0" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-      <Grid>
-        <Grid.Style>
-          <Style TargetType="Grid">
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding IsBusy}" Value="True">
-                <Setter Property="IsEnabled" Value="False" />
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </Grid.Style>
+      <Grid IsEnabled="{Binding CanEditModels}">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="*" />
@@ -64,18 +38,52 @@
               <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding CodexEnabled}" AutomationProperties.Name="Codex" />
               <TextBlock Text="Codex" FontSize="21" FontWeight="SemiBold" />
             </DockPanel>
-            <TextBlock Text="{loc:Tr Selection}" Style="{StaticResource FieldLabel}" />
-            <ComboBox ItemsSource="{Binding CodexModelOptions}" SelectedValue="{Binding CodexModel}" DisplayMemberPath="Label" SelectedValuePath="Value" Style="{StaticResource Select}" />
-            <CheckBox Content="{loc:Tr PreserveLogin}" IsChecked="{Binding PreserveLogin}" Margin="0,14,0,0" />
-            <Separator Margin="0,22,0,14" />
-            <TextBlock Text="{loc:Tr GlobalLimits}" Style="{StaticResource Subtitle}" />
-            <TextBlock Text="{loc:Tr ContextWindow}" Style="{StaticResource FieldLabel}" />
-            <TextBox Text="{Binding ContextLimit, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
-            <TextBlock Text="{loc:Tr AutoCompact}" Style="{StaticResource FieldLabel}" />
-            <TextBox Text="{Binding CompactLimit, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
+            <ListBox SelectedIndex="{Binding CodexModeIndex}" AutomationProperties.Name="{loc:Tr CodexMode}"
+                     HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,12,0,0">
+              <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ListBox.ItemsPanel>
+              <ListBoxItem Content="{loc:Tr CodexApi}" FontWeight="SemiBold" Padding="14,8" />
+              <ListBoxItem Content="{loc:Tr CodexSubscription}" FontWeight="SemiBold" Padding="14,8" Margin="6,2,0,2" />
+            </ListBox>
+            <StackPanel Visibility="{Binding CodexApiMode, Converter={StaticResource BoolVisibility}}">
+              <TextBlock Text="{loc:Tr Selection}" Style="{StaticResource FieldLabel}" />
+              <ComboBox ItemsSource="{Binding CodexModelOptions}" SelectedValue="{Binding CodexModel}" DisplayMemberPath="Label" SelectedValuePath="Value" Style="{StaticResource Select}" />
+              <CheckBox Content="{loc:Tr PreserveLogin}" IsChecked="{Binding PreserveLogin}" Margin="0,14,0,0" />
+              <Separator Margin="0,22,0,14" />
+              <TextBlock Text="{loc:Tr GlobalLimits}" Style="{StaticResource Subtitle}" />
+              <TextBlock Text="{loc:Tr ContextWindow}" Style="{StaticResource FieldLabel}" />
+              <TextBox Text="{Binding ContextLimit, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
+              <TextBlock Text="{loc:Tr AutoCompact}" Style="{StaticResource FieldLabel}" />
+              <TextBox Text="{Binding CompactLimit, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Field}" />
+            </StackPanel>
+            <StackPanel Visibility="{Binding CodexSubscriptionMode, Converter={StaticResource BoolVisibility}}" Margin="0,16,0,0">
+              <TextBlock Text="{loc:Tr CodexSubscriptionHint}" Style="{StaticResource Subtitle}" />
+              <TextBlock Text="{loc:Tr CodexSubscriptionSetup}" TextWrapping="Wrap" LineHeight="21" Margin="0,12,0,0" />
+              <TextBlock Text="{loc:Tr SubscriptionCostHint}" Style="{StaticResource Subtitle}" Margin="0,12,0,0" />
+            </StackPanel>
           </StackPanel>
         </Border>
       </Grid>
+      <Border IsEnabled="{Binding CanEditModels}">
+        <Border.Style>
+          <Style TargetType="Border" BasedOn="{StaticResource Card}">
+            <Style.Triggers>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                  <Condition Binding="{Binding CodexSubscriptionMode}" Value="True" />
+                  <Condition Binding="{Binding ClaudeEnabled}" Value="False" />
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Visibility" Value="Collapsed" />
+              </MultiDataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+        <StackPanel>
+          <ui:ToggleSwitch Content="{loc:Tr UseOriginalModelIds}" IsChecked="{Binding UseOriginalModelIds}"
+                           AutomationProperties.Name="{loc:Tr UseOriginalModelIds}" />
+          <TextBlock Text="{loc:Tr ModelIdModeHint}" Style="{StaticResource Subtitle}" Margin="0,10,0,0" />
+          <TextBlock Text="{loc:Tr OriginalIdRoutingHint}" Style="{StaticResource Subtitle}" Margin="0,6,0,0" />
+        </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

@@ -571,12 +571,21 @@ internal sealed partial class RelayEngine
             return;
         }
 
+        AddUsageRecord(string.IsNullOrWhiteSpace(providerPath) ? request.Url?.PathAndQuery ?? string.Empty : providerPath,
+            statusCode, usage, elapsedMs, firstResponseMs, SelectRecordedModel(usage.Model, routedModel, requestBody),
+            BuildRequestSummary(request, requestBody), false);
+    }
+
+    private void AddUsageRecord(string path, int statusCode, UsageInfo usage, long elapsedMs, long firstResponseMs,
+        string model, string summary, bool isCodexSubscription)
+    {
         var record = new RequestRecord
         {
             Timestamp = DateTime.Now,
-            Model = SelectRecordedModel(usage.Model, routedModel, requestBody),
-            Path = string.IsNullOrWhiteSpace(providerPath) ? request.Url?.PathAndQuery ?? string.Empty : providerPath,
-            Summary = BuildRequestSummary(request, requestBody),
+            Model = model,
+            Path = path,
+            Summary = summary,
+            IsCodexSubscription = isCodexSubscription,
             StatusCode = statusCode,
             PromptTokens = usage.PromptTokens,
             CompletionTokens = usage.CompletionTokens,

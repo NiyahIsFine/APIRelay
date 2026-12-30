@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml" xmlns:loc="clr-namespace:APIRelay.Desktop.Localization">
   <ResourceDictionary.MergedDictionaries>
     <ResourceDictionary Source="Selection.xaml" />
   </ResourceDictionary.MergedDictionaries>
@@ -18,6 +18,16 @@
   <SolidColorBrush x:Key="SelectionBorderBrush" Color="#375A56" />
   <SolidColorBrush x:Key="SelectionFocusBrush" Color="#579C8F" />
   <BooleanToVisibilityConverter x:Key="BoolVisibility" />
+  <DataTemplate x:Key="RequestModelCell">
+    <DockPanel VerticalAlignment="Center">
+      <Border DockPanel.Dock="Right" Margin="6,0,0,0" Padding="6,2" CornerRadius="5"
+              Background="{DynamicResource AccentSurfaceBrush}" ToolTip="{loc:Tr SubscriptionCostHint}"
+              Visibility="{Binding IsCodexSubscription, Converter={StaticResource BoolVisibility}}">
+        <TextBlock Text="{loc:Tr SubscriptionBadge}" Foreground="{DynamicResource AccentBrush}" FontSize="11" />
+      </Border>
+      <TextBlock Text="{Binding Model}" ToolTip="{Binding Model}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    </DockPanel>
+  </DataTemplate>
   <Style TargetType="DataGrid" BasedOn="{StaticResource {x:Type DataGrid}}">
     <Setter Property="RowStyle" Value="{StaticResource TableRow}" />
     <Setter Property="CellStyle" Value="{StaticResource TableCell}" />

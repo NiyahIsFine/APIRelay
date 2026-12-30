@@ -113,7 +113,7 @@
           <DataGrid ItemsSource="{Binding RecentRecords}" Visibility="{Binding HasRecords, Converter={StaticResource BoolVisibility}}" Style="{StaticResource DataTable}" IsReadOnly="True" MaxHeight="310">
             <DataGrid.Columns>
               <DataGridTextColumn Header="{loc:Tr Time}" Binding="{Binding Timestamp, StringFormat={}{0:HH:mm:ss}}" Width="90" />
-              <DataGridTextColumn Header="{loc:Tr Model}" Binding="{Binding Model}" Width="2*" />
+              <DataGridTemplateColumn Header="{loc:Tr Model}" SortMemberPath="Model" ClipboardContentBinding="{Binding Model}" CellTemplate="{StaticResource RequestModelCell}" Width="2*" />
               <DataGridTextColumn Header="{loc:Tr Status}" Binding="{Binding StatusCode}" Width="70" />
               <DataGridTextColumn Header="{loc:Tr Tokens}" Binding="{Binding Total, StringFormat=N0}" Width="110" />
               <DataGridTextColumn Header="{loc:Tr Duration}" Binding="{Binding Duration, StringFormat={}{0} ms}" Width="100" />

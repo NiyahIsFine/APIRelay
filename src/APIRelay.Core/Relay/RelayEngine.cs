@@ -175,6 +175,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
                 uri.Scheme != Uri.UriSchemeHttp || !string.IsNullOrEmpty(uri.Query) ||
                 !string.IsNullOrEmpty(uri.Fragment) || !string.IsNullOrEmpty(uri.UserInfo))
                 throw new ArgumentException(GetText(TextId.Txt57));
+            ValidateSubscriptionListener(toolConfiguration.Codex, uri);
             activeConfig = new RelayConfig(uri);
             var cancellation = new CancellationTokenSource();
             var server = new HttpListener();
@@ -273,6 +274,14 @@ internal sealed partial class RelayEngine : IAsyncDisposable
         finally { lifecycle.Release(); }
     }
 
+    private void ValidateSubscriptionListener(CodexToolSettings settings, Uri localUri)
+    {
+        if (settings.Enabled && settings.SubscriptionMode && !IsSubscriptionListener(localUri))
+            throw new ArgumentException(currentLanguage == AppLanguage.Chinese
+                ? "Codex 订阅模式仅支持本机 HTTP 地址，请使用 127.0.0.1、[::1] 或 localhost，并检查路径。"
+                : "Codex subscription mode requires a local HTTP URL. Use 127.0.0.1, [::1] or localhost and check the path.");
+    }
+
     public async Task SaveClientSettingsAsync(ToolConfigurationSettings draft)
     {
         await lifecycle.WaitAsync().ConfigureAwait(false);
@@ -295,6 +304,8 @@ internal sealed partial class RelayEngine : IAsyncDisposable
                 }
                 return;
             }
+            if (activeConfig != null) ValidateSubscriptionListener(draft.Codex, activeConfig.LocalUri);
+            var wasSubscribed = managedRuntimeSnapshot.CodexSubscriptionEnabled;
             if (!RestoreManagedToolConfigurations()) throw new IOException("Cannot restore the previous client configuration.");
             toolConfiguration = Clone(draft);
             try
@@ -311,6 +322,7 @@ internal sealed partial class RelayEngine : IAsyncDisposable
                 if (activeConfig != null) ApplyEnabledManagedToolConfigurations(activeConfig.LocalUri);
                 throw;
             }
+            if (wasSubscribed && !managedRuntimeSnapshot.CodexSubscriptionEnabled) CancelSubscriptionRequests();
         }
         finally { lifecycle.Release(); }
     }
@@ -415,6 +427,8 @@ internal sealed partial class RelayEngine : IAsyncDisposable
         if (disposed) return;
         await StopAsync(false).ConfigureAwait(false);
         disposed = true;
+        subscriptionHttpClient.Dispose();
+        subscriptionCancellation.Dispose();
         lifecycle.Dispose();
     }
 }

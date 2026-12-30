@@ -23,7 +23,7 @@
         <DataGrid ItemsSource="{Binding RecordsView}" SelectedItem="{Binding SelectedRecord}" Style="{StaticResource DataTable}" IsReadOnly="True">
           <DataGrid.Columns>
             <DataGridTextColumn Header="{loc:Tr Time}" Binding="{Binding Timestamp, StringFormat={}{0:MM-dd HH:mm:ss}}" Width="145" />
-            <DataGridTextColumn Header="{loc:Tr Model}" Binding="{Binding Model}" Width="180" />
+            <DataGridTemplateColumn Header="{loc:Tr Model}" SortMemberPath="Model" ClipboardContentBinding="{Binding Model}" CellTemplate="{StaticResource RequestModelCell}" Width="180" />
             <DataGridTextColumn Header="{loc:Tr Status}" Binding="{Binding StatusCode}" Width="65" />
             <DataGridTextColumn Header="{loc:Tr Input}" Binding="{Binding Input, StringFormat=N0}" Width="95" />
             <DataGridTextColumn Header="{loc:Tr Output}" Binding="{Binding Output, StringFormat=N0}" Width="85" />
@@ -57,6 +57,8 @@
           </StackPanel>
           <StackPanel Grid.Column="1">
             <TextBlock Text="{loc:Tr CostDetails}" Style="{StaticResource SectionTitle}" />
+            <TextBlock Text="{loc:Tr SubscriptionCostHint}" Style="{StaticResource Subtitle}" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,6"
+                       Visibility="{Binding SelectedRecord.IsCodexSubscription, Converter={StaticResource BoolVisibility}}" />
             <TextBlock Text="{Binding SelectedRecord.CostDescription}" Style="{StaticResource Subtitle}" />
           </StackPanel>
         </Grid>

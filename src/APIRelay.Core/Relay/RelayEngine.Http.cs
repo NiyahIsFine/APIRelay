@@ -38,7 +38,7 @@ internal sealed partial class RelayEngine
                 break;
             }
 
-            AppendInternalLog($"Accepted request. Method={context.Request.HttpMethod}; Path={context.Request.Url?.PathAndQuery ?? string.Empty}");
+            AppendInternalLog($"Accepted request. Method={context.Request.HttpMethod}; Path={context.Request.Url?.AbsolutePath ?? string.Empty}");
             var id = Interlocked.Increment(ref requestSequence);
             var task = Task.Run(async () =>
             {
@@ -57,6 +57,13 @@ internal sealed partial class RelayEngine
         var request = context.Request;
         var response = context.Response;
         var requestId = Guid.NewGuid().ToString("N")[..8];
+        // This namespace must never fall back to model routing, even after a mode switch.
+        var subscriptionPrefix = activeConfig!.LocalUri.AbsolutePath + CodexSubscriptionRoute;
+        if (request.Url?.AbsolutePath.StartsWith(subscriptionPrefix, StringComparison.OrdinalIgnoreCase) == true)
+        {
+            await HandleSubscriptionAsync(context, requestId, subscriptionPrefix, cancellationToken);
+            return;
+        }
         AppendInternalLog($"Request {requestId} started. Method={request.HttpMethod}; Path={request.Url?.PathAndQuery ?? string.Empty}");
 
         try

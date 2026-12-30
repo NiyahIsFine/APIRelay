@@ -7,18 +7,18 @@ namespace APIRelay.Desktop.ViewModels;
 internal sealed partial class ShellViewModel
 {
     private string haiku = "", sonnet = "", opus = "", codexModel = "", reasoning = "", contextLimit = "", compactLimit = "";
-    private bool claudeEnabled, codexEnabled, toolSearch, maximumEffort, useOriginalModelIds, preserveLogin = true;
+    private bool claudeEnabled, codexEnabled, codexSubscriptionMode, toolSearch, maximumEffort, useOriginalModelIds, preserveLogin = true;
     private ClientDraft? savedClientDraft;
     private bool loadingClients;
     private bool clientSaveQueued;
     private Task clientSaveTask = Task.CompletedTask;
     private sealed record ClientDraft(
         string Haiku, string Sonnet, string Opus, string CodexModel, string Reasoning,
-        bool ClaudeEnabled, bool CodexEnabled, bool ToolSearch, bool MaximumEffort, bool PreserveLogin, bool UseOriginalModelIds,
+        bool ClaudeEnabled, bool CodexEnabled, bool CodexSubscriptionMode, bool ToolSearch, bool MaximumEffort, bool PreserveLogin, bool UseOriginalModelIds,
         string ContextLimit, string CompactLimit);
     private ClientDraft CaptureClientDraft() => new(
         Haiku ?? "", Sonnet ?? "", Opus ?? "", CodexModel ?? "", Reasoning ?? "",
-        ClaudeEnabled, CodexEnabled, ToolSearch, MaximumEffort, PreserveLogin, UseOriginalModelIds,
+        ClaudeEnabled, CodexEnabled, CodexSubscriptionMode, ToolSearch, MaximumEffort, PreserveLogin, UseOriginalModelIds,
         ContextLimit ?? "", CompactLimit ?? "");
     public bool HasClientChanges => savedClientDraft != null && CaptureClientDraft() != savedClientDraft;
     private bool SetClientValue<TValue>(ref TValue field, TValue value, [CallerMemberName] string? name = null)
@@ -60,6 +60,22 @@ internal sealed partial class ShellViewModel
     public string Reasoning { get => reasoning; set => SetClientValue(ref reasoning, value); }
     public bool ClaudeEnabled { get => claudeEnabled; set => SetClientValue(ref claudeEnabled, value); }
     public bool CodexEnabled { get => codexEnabled; set => SetClientValue(ref codexEnabled, value); }
+    public bool CodexSubscriptionMode
+    {
+        get => codexSubscriptionMode;
+        set
+        {
+            if (!SetClientValue(ref codexSubscriptionMode, value)) return;
+            Raise(nameof(CodexModeIndex));
+            Raise(nameof(CodexApiMode));
+        }
+    }
+    public int CodexModeIndex
+    {
+        get => CodexSubscriptionMode ? 1 : 0;
+        set { if (value is 0 or 1) CodexSubscriptionMode = value == 1; }
+    }
+    public bool CodexApiMode => !CodexSubscriptionMode;
     public bool ToolSearch { get => toolSearch; set => SetClientValue(ref toolSearch, value); }
     public bool MaximumEffort { get => maximumEffort; set => SetClientValue(ref maximumEffort, value); }
     public bool PreserveLogin { get => preserveLogin; set => SetClientValue(ref preserveLogin, value); }
@@ -72,7 +88,13 @@ internal sealed partial class ShellViewModel
         {
             var current = engine.ClientSettings;
             var mode = T[current.ModelIdMode == ManagedModelIdMode.OriginalId ? "OriginalIdMode" : "ProtocolAliasMode"];
-            return $"Claude · {T[current.Claude.Enabled ? "Managed" : "NotManaged"]}   /   Codex · {T[current.Codex.Enabled ? "Managed" : "NotManaged"]}   /   {mode}";
+            var claude = T[current.Claude.Enabled ? "Managed" : "NotManaged"];
+            if (current.Codex.SubscriptionMode)
+            {
+                if (current.Claude.Enabled) claude += $" · {mode}";
+                return $"Claude · {claude}   /   Codex · {T[current.Codex.Enabled ? "CodexSubscription" : "NotManaged"]}";
+            }
+            return $"Claude · {claude}   /   Codex · {T[current.Codex.Enabled ? "Managed" : "NotManaged"]}   /   {mode}";
         }
     }
     private void QueueClientSave()
@@ -98,15 +120,20 @@ internal sealed partial class ShellViewModel
                 draft.Claude.EnableToolSearch = snapshot.ToolSearch;
                 draft.Claude.UseMaximumEffort = snapshot.MaximumEffort;
                 draft.Claude.Enabled = snapshot.ClaudeEnabled;
-                draft.Codex.ModelAlias = snapshot.CodexModel;
-                draft.Codex.ReasoningEffort = snapshot.Reasoning;
-                draft.Codex.PreserveAccountLogin = snapshot.PreserveLogin;
-                draft.Codex.ModelContextWindow = ParsePositive(snapshot.ContextLimit);
-                draft.Codex.ModelAutoCompactTokenLimit = ParsePositive(snapshot.CompactLimit);
-                if (draft.Codex.ModelAutoCompactTokenLimit.HasValue && draft.Codex.ModelContextWindow.HasValue &&
-                    draft.Codex.ModelAutoCompactTokenLimit > draft.Codex.ModelContextWindow)
-                    throw new ArgumentException(T.Chinese ? "自动压缩阈值不能大于上下文窗口。" : "Auto-compact threshold cannot exceed the context window.");
                 draft.Codex.Enabled = snapshot.CodexEnabled;
+                draft.Codex.SubscriptionMode = snapshot.CodexSubscriptionMode;
+                // Keep the last valid API settings while the corresponding fields are hidden.
+                if (!draft.Codex.SubscriptionMode)
+                {
+                    draft.Codex.ModelAlias = snapshot.CodexModel;
+                    draft.Codex.ReasoningEffort = snapshot.Reasoning;
+                    draft.Codex.PreserveAccountLogin = snapshot.PreserveLogin;
+                    draft.Codex.ModelContextWindow = ParsePositive(snapshot.ContextLimit);
+                    draft.Codex.ModelAutoCompactTokenLimit = ParsePositive(snapshot.CompactLimit);
+                    if (draft.Codex.ModelAutoCompactTokenLimit.HasValue && draft.Codex.ModelContextWindow.HasValue &&
+                        draft.Codex.ModelAutoCompactTokenLimit > draft.Codex.ModelContextWindow)
+                        throw new ArgumentException(T.Chinese ? "自动压缩阈值不能大于上下文窗口。" : "Auto-compact threshold cannot exceed the context window.");
+                }
             }
             catch (Exception ex)
             {
@@ -116,6 +143,13 @@ internal sealed partial class ShellViewModel
             try
             {
                 await engine.SaveClientSettingsAsync(draft);
+                // The engine may disable API mode on a switch back without any registered models.
+                if (draft.Codex.Enabled != snapshot.CodexEnabled && !clientSaveQueued && CaptureClientDraft() == snapshot)
+                {
+                    LoadClients();
+                    Notify(T["CodexModelRequired"]);
+                    continue;
+                }
                 savedClientDraft = snapshot;
                 RefreshClientChanges();
                 Raise(nameof(ClientStatus));
@@ -129,6 +163,20 @@ internal sealed partial class ShellViewModel
             }
         }
     }
+    private void RefreshClaudeModelOptions(string haikuAlias, string sonnetAlias, string opusAlias)
+    {
+        // Replacing ItemsSource can clear SelectedValue. Restore it before re-enabling auto-save.
+        var wasLoading = loadingClients;
+        loadingClients = true;
+        try
+        {
+            Raise(nameof(ClaudeModelOptions));
+            Haiku = haikuAlias;
+            Sonnet = sonnetAlias;
+            Opus = opusAlias;
+        }
+        finally { loadingClients = wasLoading; }
+    }
     private void LoadClients()
     {
         var settings = engine.ClientSettings;
@@ -136,13 +184,12 @@ internal sealed partial class ShellViewModel
         try
         {
             UseOriginalModelIds = settings.ModelIdMode == ManagedModelIdMode.OriginalId;
-            Haiku = settings.Claude.HaikuModelAlias;
-            Sonnet = settings.Claude.SonnetModelAlias;
-            Opus = settings.Claude.OpusModelAlias;
+            RefreshClaudeModelOptions(settings.Claude.HaikuModelAlias, settings.Claude.SonnetModelAlias, settings.Claude.OpusModelAlias);
             ToolSearch = settings.Claude.EnableToolSearch;
             MaximumEffort = settings.Claude.UseMaximumEffort;
             ClaudeEnabled = settings.Claude.Enabled;
-            Raise(nameof(ClaudeModelOptions)); Raise(nameof(CodexModelOptions));
+            CodexSubscriptionMode = settings.Codex.SubscriptionMode;
+            Raise(nameof(CodexModelOptions));
             CodexModel = settings.Codex.ModelAlias;
             Raise(nameof(EffortOptions));
             Reasoning = settings.Codex.ReasoningEffort;
